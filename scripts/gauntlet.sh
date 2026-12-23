@@ -15,12 +15,6 @@ adb shell wm size 1080x2340 > "$OUT/wmsize.txt" 2>&1 || true
 sleep 2
 ADB_TIMEOUT=300 adb install -r "$APK" > "$OUT/install.txt" 2>&1 || { cat "$OUT/install.txt"; exit 1; }
 adb shell pm clear "$PKG" > "$OUT/clear.txt" 2>&1 || true
-# Turn off the soft keyboard so it never covers the form or eats swipe gestures
-adb shell ime list -s 2>/dev/null | tr -d '\r' > "$OUT/imes.txt" || true
-while IFS= read -r ime; do
-  [ -n "$ime" ] && adb shell ime disable "$ime" >/dev/null 2>&1 || true
-done < "$OUT/imes.txt"
-adb shell settings put secure show_ime_with_hard_keyboard 0 >/dev/null 2>&1 || true
 # Notifications granted up front for the emulator
 adb logcat -c || true
 sleep 3
@@ -87,15 +81,13 @@ kb_shown() {
 }
 
 kb_off() {
-  if [ "$(kb_shown)" = "yes" ]; then
-    adb shell input keyevent 4 || true
-    sleep 1
-    echo "keyboard closed with BACK" >> "$OUT/taps.txt"
-  fi
+  # The emulator's IME stays up after typing and uiautomator cannot see it; never send BACK
+  # here because with no keyboard up BACK would leave the screen. Swipes below stay above it.
+  sleep 1
 }
 
 scroll_down() {
-  adb shell input swipe $((W / 2)) $((H * 55 / 100)) $((W / 2)) $((H * 25 / 100)) 320 || true
+  adb shell input swipe $((W / 2)) $((H * 45 / 100)) $((W / 2)) $((H * 15 / 100)) 320 || true
   sleep 2
 }
 
@@ -387,7 +379,8 @@ sleep 1
 adb shell input text "123456" || true
 sleep 1
 kb_off
-sleep 2
+scroll_down
+sleep 1
 dump_ui 14-checker
 check "checker weak" "Very weak" "$OUT/14-checker.xml"
 check "checker crack time" "instantly" "$OUT/14-checker.xml"
