@@ -7,19 +7,24 @@ import android.os.Build
 import android.os.CancellationSignal
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +34,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @RequiresApi(Build.VERSION_CODES.P)
 private fun showFingerprint(activity: Activity, onOk: () -> Unit, onFail: (String) -> Unit) {
@@ -59,6 +65,7 @@ private fun showFingerprint(activity: Activity, onOk: () -> Unit, onFail: (Strin
 @Composable
 fun LockScreen(store: VaultStore) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var mode by remember { mutableStateOf("pin") }
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
@@ -66,6 +73,8 @@ fun LockScreen(store: VaultStore) {
     var newPin1 by remember { mutableStateOf("") }
     var newPin2 by remember { mutableStateOf("") }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    var busy by remember { mutableStateOf(false) }
+    var bioPrompted by remember { mutableStateOf(false) }
     val bioAvail = remember { hasBiometric(ctx) }
     val remaining = store.lockoutRemaining()
     val lockedOut = remaining > 0
@@ -78,9 +87,31 @@ fun LockScreen(store: VaultStore) {
         now = System.currentTimeMillis()
     }
 
+    // Fingerprint prompt opens by itself once when fingerprint unlock is on.
+    LaunchedEffect(Unit) {
+        if (!bioPrompted && mode == "pin" && !lockedOut && store.biometricOn && bioAvail) {
+            bioPrompted = true
+            val act = ctx.findActivity()
+            if (act != null && Build.VERSION.SDK_INT >= 28) {
+                showFingerprint(act, {
+                    if (!busy) {
+                        busy = true
+                        scope.launch {
+                            val ok = store.unlockWithBiometricAsync()
+                            busy = false
+                            if (!ok) error = "Fingerprint failed - use your PIN"
+                        }
+                    }
+                }, { msg -> if (!store.unlocked) error = msg })
+            }
+        }
+    }
+
     LaunchedEffect(pin) {
-        if (mode == "pin" && pin.length == 6) {
-            val ok = store.unlockWithPin(pin)
+        if (mode == "pin" && pin.length == 6 && !busy) {
+            busy = true
+            val ok = store.unlockWithPinAsync(pin)
+            busy = false
             if (!ok) {
                 val rem = store.lockoutRemaining()
                 error = if (rem > 0) "Too many attempts - wait ${(rem + 999) / 1000}s" else "Wrong PIN - try again"
@@ -134,6 +165,14 @@ fun LockScreen(store: VaultStore) {
                 Spacer(Modifier.height(14.dp))
                 PinDots(pin.length)
                 Spacer(Modifier.height(8.dp))
+                if (busy) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(color = C.Mint, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("OPENING VAULT…", color = C.Mint, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
                 if (error.isNotEmpty()) {
                     Text(error, color = C.Danger, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(6.dp))
@@ -143,17 +182,24 @@ fun LockScreen(store: VaultStore) {
                     Spacer(Modifier.height(6.dp))
                 }
                 PinPad(
-                    onDigit = { if (pin.length < 6) { pin += it; error = "" } },
-                    onBack = { pin = pin.dropLast(1) },
-                    disabled = lockedOut
+                    onDigit = { if (pin.length < 6 && !busy) { pin += it; error = "" } },
+                    onBack = { if (!busy) pin = pin.dropLast(1) },
+                    disabled = lockedOut || busy
                 )
                 Spacer(Modifier.height(10.dp))
                 if (store.biometricOn && bioAvail) {
                     PButton("UNLOCK WITH FINGERPRINT", modifier = Modifier.fillMaxWidth()) {
+                        if (busy) return@PButton
                         val act = ctx.findActivity()
                         val okOn = {
-                            val ok = store.unlockWithBiometric()
-                            if (!ok) error = "Fingerprint failed - use your PIN"
+                            if (!busy) {
+                                busy = true
+                                scope.launch {
+                                    val ok = store.unlockWithBiometricAsync()
+                                    busy = false
+                                    if (!ok) error = "Fingerprint failed - use your PIN"
+                                }
+                            }
                         }
                         if (act != null && Build.VERSION.SDK_INT >= 28) {
                             showFingerprint(act, okOn, { msg -> error = msg })

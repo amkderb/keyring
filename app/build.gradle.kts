@@ -13,8 +13,8 @@ android {
         applicationId = "com.ace.keyring"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         buildConfigField("String", "GIT_SHA", "\"${System.getenv("GITHUB_SHA") ?: "local"}\"")
         if (includeX86) {
             ndk { abiFilters += listOf("x86_64") }

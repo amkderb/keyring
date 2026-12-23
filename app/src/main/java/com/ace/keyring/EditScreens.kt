@@ -7,11 +7,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,15 +26,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-fun EditScreen(store: VaultStore, type: ItemType, itemId: String?, onDone: () -> Unit) {
-    val existing = remember(itemId) { store.items.firstOrNull { it.id == itemId } }
-    var title by remember(itemId) { mutableStateOf(existing?.title ?: "") }
-    var fields by remember(itemId) {
-        mutableStateOf(existing?.fields ?: fieldDefs(type).map { VField(it.key, it.label, "", it.kind) })
+fun EditScreen(store: VaultStore, type: ItemType, itemId: String?, draft: VItem? = null, onDone: () -> Unit) {
+    val rev = store.rev
+    val ready = itemId == null || store.isLoaded(itemId)
+    LaunchedEffect(itemId) {
+        if (itemId != null) store.ensureLoadedAsync(itemId)
     }
-    var tagsText by remember(itemId) { mutableStateOf(existing?.tags?.joinToString(", ") ?: "") }
-    var fav by remember(itemId) { mutableStateOf(existing?.favorite ?: false) }
-    var reveal by remember(itemId) { mutableStateOf(setOf<String>()) }
+    if (!ready) {
+        Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            ScreenHeader(if (type == ItemType.LOGIN) "EDIT LOGIN" else "EDIT ${type.label.uppercase()}", onBack = onDone)
+            Spacer(Modifier.height(24.dp))
+            CircularProgressIndicator(color = C.Mint, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.height(10.dp))
+            Text("OPENING ITEM…", color = C.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        }
+        return
+    }
+    val existing = if (itemId != null) store.items.firstOrNull { it.id == itemId } else null
+    val initialTitle = existing?.title ?: draft?.title ?: ""
+    val initialFields = existing?.fields ?: draft?.fields ?: fieldDefs(type).map { VField(it.key, it.label, "", it.kind) }
+    var title by remember(itemId, draft?.id) { mutableStateOf(initialTitle) }
+    var fields by remember(itemId, draft?.id) { mutableStateOf(initialFields) }
+    var tagsText by remember(itemId, draft?.id) { mutableStateOf(existing?.tags?.joinToString(", ") ?: draft?.tags?.joinToString(", ") ?: "") }
+    var fav by remember(itemId, draft?.id) { mutableStateOf(existing?.favorite ?: draft?.favorite ?: false) }
+    var reveal by remember(itemId, draft?.id) { mutableStateOf(setOf<String>()) }
 
     fun setField(key: String, v: String) {
         fields = fields.map { if (it.key == key) it.copy(value = v) else it }

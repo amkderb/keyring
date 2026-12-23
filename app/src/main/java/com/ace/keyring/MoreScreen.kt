@@ -105,11 +105,30 @@ fun MoreScreen(store: VaultStore, resumeTick: Int, onNav: (Route) -> Unit) {
                     color = if (afOn) C.Mint else C.Orange, fontSize = 14.sp, fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.height(4.dp))
-                Text("Keyring fills logins in other apps and browsers, and always asks \"Fill this login in <app>?\" before filling anything.", color = C.Muted, fontSize = 11.sp)
+                Text("Keyring fills logins in other apps and browsers, always asks \"Fill this login in <app>?\" before filling, and asks \"Save this login?\" before saving a new one.", color = C.Muted, fontSize = 11.sp)
                 Spacer(Modifier.height(10.dp))
                 PButton("OPEN AUTOFILL SETTINGS", modifier = Modifier.fillMaxWidth()) { openAutofillSettings(ctx) }
                 Spacer(Modifier.height(8.dp))
                 PGhostButton("AUTOFILL GUIDE", modifier = Modifier.fillMaxWidth(), fg = C.Gold) { onNav(Route.AutofillGuide) }
+            }
+            Spacer(Modifier.height(14.dp))
+            SectionTitle("AUTO-SAVE")
+            KCard(accent = if (store.autoWifi || store.autoClipboard || store.autoLogins) C.Emerald else C.Border) {
+                SwitchRow("Wi-Fi networks", "When you join a Wi-Fi, save its name automatically", store.autoWifi) { store.setAutoWifi(it) }
+                SwitchRow("Clipboard passwords", "Text you copy that looks like a password or code, saved when you open Keyring", store.autoClipboard) { store.setAutoClipboard(it) }
+                SwitchRow("Logins from autofill", "OFF = always ask before saving. ON = save logins without asking", store.autoLogins) { store.setAutoLogins(it) }
+                Spacer(Modifier.height(4.dp))
+                Text("Auto-saved items get an AUTO tag. Android does not share Wi-Fi passwords with apps, so a saved network keeps its name and you add the password once. Logins stay OFF by default and always ask.", color = C.Muted, fontSize = 10.sp)
+                Spacer(Modifier.height(8.dp))
+                PGhostButton("REVIEW AUTO-SAVED", modifier = Modifier.fillMaxWidth(), fg = C.Gold) { onNav(Route.AutoSaved) }
+                Spacer(Modifier.height(8.dp))
+                PGhostButton("TRY SAVE PROMPT (DEMO)", modifier = Modifier.fillMaxWidth()) {
+                    AutofillHub.launchSavePrompt(ctx, AutofillHub.previewPayload())
+                }
+                Spacer(Modifier.height(8.dp))
+                PGhostButton("TRY CLIPBOARD DETECT (DEMO)", modifier = Modifier.fillMaxWidth()) {
+                    store.tryClipSample()
+                }
             }
             Spacer(Modifier.height(14.dp))
             SectionTitle("PALLY")
@@ -166,6 +185,42 @@ fun AutofillGuideScreen(onBack: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
             PButton("OPEN AUTOFILL SETTINGS", modifier = Modifier.fillMaxWidth()) { openAutofillSettings(ctx) }
+        }
+    }
+}
+
+@Composable
+fun AutoSavedScreen(store: VaultStore, onBack: () -> Unit) {
+    val rev = store.rev
+    val list = store.items.filter { it.autoSaved }
+    Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
+        ScreenHeader("AUTO-SAVED", onBack = onBack)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            SectionTitle("AUTO-SAVED ITEMS", "${list.size}")
+            if (list.isEmpty()) {
+                KCard {
+                    Text("Nothing auto-saved yet", color = C.Text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Turn on Wi-Fi networks or Clipboard passwords above, and what Keyring saves automatically shows up here with an AUTO tag.", color = C.Muted, fontSize = 12.sp)
+                }
+            } else {
+                Text("UNDO deletes the auto-saved item. Tap it to open it and add the password or edit it instead.", color = C.Muted, fontSize = 11.sp)
+                Spacer(Modifier.height(8.dp))
+                for (it in list) {
+                    KCard(accent = C.Orange.copy(alpha = 0.5f)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            TypeBadge(it.type, 34)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(it.displayTitle(), color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text("AUTO · ${it.type.label}", color = C.Orange, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                            SmallBtn("UNDO", C.Danger) { store.undoAutoItem(it.id) }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
         }
     }
 }

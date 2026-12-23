@@ -13,8 +13,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -36,9 +39,20 @@ private fun HealthCount(label: String, n: Int, color: Color, modifier: Modifier 
 @Composable
 fun HealthScreen(store: VaultStore, onOpen: (String) -> Unit) {
     val rev = store.rev
+    LaunchedEffect(Unit) { store.ensureAllLoadedAsync() }
+    val loaded = store.allLoaded()
     val h = store.health()
     Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
         ScreenHeader("PASSWORD HEALTH")
+        if (!loaded) {
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Spacer(Modifier.height(30.dp))
+                CircularProgressIndicator(color = C.Mint, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.height(10.dp))
+                Text("CHECKING PASSWORDS…", color = C.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            }
+            return@Column
+        }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             KCard(accent = if (h.score >= 80) C.Emerald else if (h.score >= 50) C.Gold else C.Danger) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

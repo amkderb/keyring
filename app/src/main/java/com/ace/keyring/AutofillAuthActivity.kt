@@ -21,11 +21,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,15 +48,65 @@ class AutofillAuthActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        val saveMode = intent?.getStringExtra("mode") == "save"
         setContent {
             val store = Keyring.store(applicationContext)
             Box(Modifier.fillMaxSize().background(C.Bg).systemBarsPadding()) {
-                AutofillPrompt(store, onCancel = { cancel() }, onFill = { item, pick -> fill(item, pick) })
+                if (saveMode) {
+                    val payload = AutofillHub.savePending
+                    if (payload == null) {
+                        Column(Modifier.fillMaxSize().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            KeyIcon(64)
+                            Spacer(Modifier.height(8.dp))
+                            Text("NOTHING TO SAVE", color = C.Gold, fontFamily = C.Serif, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                            Spacer(Modifier.height(14.dp))
+                            PGhostButton("CLOSE", modifier = Modifier.fillMaxWidth()) { cancel() }
+                        }
+                    } else {
+                        SavePrompt(store, payload, onDone = { msg ->
+                            store.lastMsg = msg
+                            cancel()
+                        }, onEdit = { onEditSave(payload) }, onCancel = { cancel() })
+                    }
+                } else {
+                    AutofillPrompt(store, onCancel = { cancel() }, onFill = { item, pick -> fill(item, pick) })
+                }
             }
         }
     }
 
     private fun cancel() {
+        AutofillHub.pending = null
+        AutofillHub.savePending = null
+        setResult(RESULT_CANCELED)
+        finish()
+    }
+
+    private fun onEditSave(payload: SavePayload) {
+        try {
+            val fs = fieldDefs(ItemType.LOGIN).map { d ->
+                val v = when (d.key) {
+                    "username" -> payload.username
+                    "password" -> payload.password
+                    "url" -> if (!payload.webDomain.isNullOrEmpty()) "https://${payload.webDomain.removePrefix("www.")}" else ""
+                    else -> ""
+                }
+                VField(d.key, d.label, v, d.kind)
+            }
+            val now = System.currentTimeMillis()
+            AutofillHub.pendingDraft = VItem(
+                id = java.util.UUID.randomUUID().toString(), type = ItemType.LOGIN,
+                title = payload.appLabel, fields = fs, tags = emptyList(), favorite = false,
+                createdAt = now, updatedAt = now, history = emptyList()
+            )
+            AutofillHub.savePending = null
+            val i = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra("open_draft", true)
+            }
+            startActivity(i)
+        } catch (_: Throwable) {
+        }
         setResult(RESULT_CANCELED)
         finish()
     }
@@ -122,21 +174,128 @@ private fun FillRow(item: VItem, onClick: () -> Unit) {
 }
 
 @Composable
-fun AutofillPrompt(store: VaultStore, onCancel: () -> Unit, onFill: (VItem, FillPick) -> Unit) {
-    val rev = store.rev
-    val pick = AutofillHub.pending
+private fun UnlockInline(store: VaultStore) {
     var pin by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
-
+    var busy by remember { mutableStateOf(false) }
     LaunchedEffect(pin) {
-        if (pin.length == 6) {
-            val ok = store.unlockWithPin(pin)
+        if (pin.length == 6 && !busy) {
+            busy = true
+            val ok = store.unlockWithPinAsync(pin)
+            busy = false
             if (!ok) {
                 err = "Wrong PIN - try again"
                 pin = ""
             }
         }
     }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("UNLOCK KEYRING", color = C.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        Spacer(Modifier.height(8.dp))
+        PinDots(pin.length)
+        if (busy) {
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(color = C.Mint, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("OPENING VAULT…", color = C.Mint, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        if (err.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(err, color = C.Danger, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(4.dp))
+        PinPad(
+            onDigit = { if (pin.length < 6 && !busy) { pin += it; err = "" } },
+            onBack = { if (!busy) pin = pin.dropLast(1) },
+            disabled = busy
+        )
+    }
+}
+
+@Composable
+private fun SavePrompt(store: VaultStore, payload: SavePayload, onDone: (String) -> Unit, onEdit: () -> Unit, onCancel: () -> Unit) {
+    val rev = store.rev
+    var existing by remember { mutableStateOf<VItem?>(null) }
+    LaunchedEffect(store.unlocked, rev) {
+        if (store.unlocked) {
+            store.ensureAllLoadedAsync()
+            existing = store.loginForSave(payload.appLabel, payload.webDomain, payload.username)
+        }
+    }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        KeyIcon(56)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "SAVE THIS LOGIN FOR ${payload.appLabel.uppercase()}?",
+            color = C.Gold, fontFamily = C.Serif, fontWeight = FontWeight.Bold, fontSize = 20.sp, textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(4.dp))
+        Text("Keyring checked the form you just filled in. Nothing is saved until you tap SAVE.", color = C.Muted, fontSize = 11.sp, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(12.dp))
+        KCard(accent = C.Gold.copy(alpha = 0.5f)) {
+            Text("USERNAME", color = C.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            Text(payload.username.ifEmpty { "(no username)" }, color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text("PASSWORD", color = C.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            Text("••••••••  (${payload.password.length} characters, hidden)", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text("From: ${payload.appLabel}${if (!payload.webDomain.isNullOrEmpty()) " · ${payload.webDomain}" else ""}", color = C.Muted, fontSize = 11.sp)
+        }
+        Spacer(Modifier.height(12.dp))
+        if (!store.hasVault) {
+            Text("No vault on this phone yet.", color = C.Orange, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            PButton("OPEN KEYRING", modifier = Modifier.fillMaxWidth()) {
+                val i = Intent(store.appCtx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                store.appCtx.startActivity(i)
+                onCancel()
+            }
+        } else if (!store.unlocked) {
+            UnlockInline(store)
+        } else {
+            val ex = existing
+            if (ex != null) {
+                KCard(accent = C.Emerald.copy(alpha = 0.5f)) {
+                    Text("ALREADY IN KEYRING", color = C.Mint, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text("${ex.displayTitle()} · ${ex.username().ifEmpty { "no username" }}", color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Same app and username. Update it instead of saving a duplicate.", color = C.Muted, fontSize = 11.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+                PButton("UPDATE", modifier = Modifier.fillMaxWidth()) {
+                    val exId = ex.id
+                    store.saveLoginFromPrompt(payload.appLabel, payload.webDomain, payload.username, payload.password, updateId = exId)
+                    onDone("Updated ${ex.displayTitle()}")
+                }
+                Spacer(Modifier.height(8.dp))
+                PGhostButton("SAVE AS NEW", modifier = Modifier.fillMaxWidth()) {
+                    val it = store.saveLoginFromPrompt(payload.appLabel, payload.webDomain, payload.username, payload.password)
+                    onDone("Saved ${it.displayTitle()}")
+                }
+            } else {
+                PButton("SAVE", modifier = Modifier.fillMaxWidth()) {
+                    val it = store.saveLoginFromPrompt(payload.appLabel, payload.webDomain, payload.username, payload.password)
+                    onDone("Saved ${it.displayTitle()}")
+                }
+                Spacer(Modifier.height(8.dp))
+                PGhostButton("EDIT", modifier = Modifier.fillMaxWidth(), fg = C.Gold) { onEdit() }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        PGhostButton("NOT NOW", modifier = Modifier.fillMaxWidth(), fg = C.Danger) { onCancel() }
+    }
+}
+
+@Composable
+fun AutofillPrompt(store: VaultStore, onCancel: () -> Unit, onFill: (VItem, FillPick) -> Unit) {
+    val rev = store.rev
+    val pick = AutofillHub.pending
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -171,21 +330,11 @@ fun AutofillPrompt(store: VaultStore, onCancel: () -> Unit, onFill: (VItem, Fill
                     }
                 }
                 !store.unlocked -> {
-                    Text("UNLOCK KEYRING TO FILL", color = C.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                    Spacer(Modifier.height(8.dp))
-                    PinDots(pin.length)
-                    if (err.isNotEmpty()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(err, color = C.Danger, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    PinPad(
-                        onDigit = { if (pin.length < 6) { pin += it; err = "" } },
-                        onBack = { pin = pin.dropLast(1) }
-                    )
+                    UnlockInline(store)
                 }
                 else -> {
-                    val logins = store.items.filter { it.type == ItemType.LOGIN }
+                    LaunchedEffect(pick) { store.ensureAllLoadedAsync() }
+                    val logins = store.items.filter { it.type == ItemType.LOGIN && store.isLoaded(it.id) }
                     val matched = logins.filter { matchesApp(it, pick) }
                     val others = logins.filter { !matched.contains(it) }
                     if (matched.isEmpty()) {

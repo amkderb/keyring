@@ -34,7 +34,7 @@ import kotlinx.coroutines.delay
 sealed interface Route {
     data object AddPick : Route
     data class Detail(val id: String) : Route
-    data class Edit(val type: ItemType, val id: String?) : Route
+    data class Edit(val type: ItemType, val id: String?, val draft: VItem? = null) : Route
     data class History(val id: String) : Route
     data object AutofillGuide : Route
     data object Backup : Route
@@ -42,6 +42,7 @@ sealed interface Route {
     data object AskPally : Route
     data object ChangePin : Route
     data object Recovery : Route
+    data object AutoSaved : Route
 }
 
 class MainActivity : ComponentActivity() {
@@ -107,9 +108,21 @@ fun VaultShell(store: VaultStore, resumeTick: Int) {
     LaunchedEffect(store.lastMsg) {
         val m = store.lastMsg
         if (m.isNotEmpty()) {
-            delay(2800)
+            delay(6000)
             if (store.lastMsg == m) store.lastMsg = ""
         }
+    }
+
+    // A login edited from the autofill save prompt opens straight in the editor.
+    LaunchedEffect(resumeTick, store.unlocked) {
+        if (!store.unlocked) return@LaunchedEffect
+        val d = AutofillHub.pendingDraft
+        if (d != null) {
+            AutofillHub.pendingDraft = null
+            stack = stack + Route.Edit(d.type, null, draft = d)
+        }
+        store.autoScanWifi()
+        store.autoScanClipboard()
     }
 
     Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
@@ -136,7 +149,7 @@ fun VaultShell(store: VaultStore, resumeTick: Int) {
                             },
                             onHistory = { push(Route.History(current.id)) }
                         )
-                        is Route.Edit -> EditScreen(store, current.type, current.id, onDone = { pop() })
+                        is Route.Edit -> EditScreen(store, current.type, current.id, current.draft, onDone = { pop() })
                         is Route.History -> HistoryScreen(store, current.id, onBack = { pop() })
                         is Route.AutofillGuide -> AutofillGuideScreen(onBack = { pop() })
                         is Route.Backup -> BackupScreen(store, onBack = { pop() })
@@ -144,6 +157,7 @@ fun VaultShell(store: VaultStore, resumeTick: Int) {
                         is Route.AskPally -> AskPallyScreen(store, onBack = { pop() })
                         is Route.ChangePin -> ChangePinScreen(store, onBack = { pop() })
                         is Route.Recovery -> RecoveryScreen(store, onBack = { pop() })
+                        is Route.AutoSaved -> AutoSavedScreen(store, onBack = { pop() })
                     }
                 }
             }

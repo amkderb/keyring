@@ -134,12 +134,15 @@ data class VItem(
     val favorite: Boolean = false,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
-    val history: List<HistoryEntry> = emptyList()
+    val history: List<HistoryEntry> = emptyList(),
+    val autoSaved: Boolean = false,
+    val preview: String = ""
 ) {
     fun value(key: String): String = fields.firstOrNull { it.key == key }?.value ?: ""
-    fun username(): String = value("username").ifEmpty { value("email") }
+    fun username(): String = value("username").ifEmpty { value("email") }.ifEmpty { preview }
     fun password(): String = value("password")
     fun displayTitle(): String = title.ifBlank { type.label }
+    fun previewText(): String = value("username").ifEmpty { value("email") }.ifEmpty { value("url") }
 
     fun toJson(): JSONObject {
         val fa = JSONArray()
@@ -152,6 +155,17 @@ data class VItem(
             .put("id", id).put("type", type.name).put("title", title).put("fields", fa)
             .put("tags", ta).put("favorite", favorite)
             .put("createdAt", createdAt).put("updatedAt", updatedAt).put("history", ha)
+            .put("auto", autoSaved)
+    }
+
+    // Small unencrypted-looking-but-encrypted index entry: enough for the vault list without opening item bodies.
+    fun indexJson(): JSONObject {
+        val ta = JSONArray()
+        for (t in tags) ta.put(t)
+        return JSONObject()
+            .put("id", id).put("type", type.name).put("title", title).put("tags", ta)
+            .put("favorite", favorite).put("createdAt", createdAt).put("updatedAt", updatedAt)
+            .put("auto", autoSaved).put("sub", previewText())
     }
 
     companion object {
@@ -196,7 +210,28 @@ data class VItem(
                 favorite = o.optBoolean("favorite", false),
                 createdAt = o.optLong("createdAt", 0L),
                 updatedAt = o.optLong("updatedAt", 0L),
-                history = hist
+                history = hist,
+                autoSaved = o.optBoolean("auto", false)
+            )
+        }
+
+        // Stub from the index: title, type, tags and a short preview only; the item body is decrypted on open.
+        fun fromIndex(o: JSONObject): VItem {
+            val ta = o.optJSONArray("tags") ?: JSONArray()
+            val tags = ArrayList<String>()
+            for (i in 0 until ta.length()) tags.add(ta.optString(i))
+            return VItem(
+                id = o.optString("id").ifEmpty { UUID.randomUUID().toString() },
+                type = ItemType.byName(o.optString("type")),
+                title = o.optString("title"),
+                fields = emptyList(),
+                tags = tags,
+                favorite = o.optBoolean("favorite", false),
+                createdAt = o.optLong("createdAt", 0L),
+                updatedAt = o.optLong("updatedAt", 0L),
+                history = emptyList(),
+                autoSaved = o.optBoolean("auto", false),
+                preview = o.optString("sub")
             )
         }
     }

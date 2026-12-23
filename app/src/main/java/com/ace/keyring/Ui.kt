@@ -378,6 +378,7 @@ fun ItemRow(item: VItem, onClick: () -> Unit, onFav: () -> Unit, showType: Boole
         Column(Modifier.weight(1f)) {
             Text(item.displayTitle(), color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val sub = buildString {
+                if (item.autoSaved) append("AUTO · ")
                 if (item.username().isNotEmpty()) append(item.username())
                 if (item.username().isNotEmpty() && showType) append(" · ")
                 if (showType) append(item.type.label)

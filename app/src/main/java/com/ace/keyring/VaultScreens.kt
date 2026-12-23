@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +45,7 @@ fun VaultHome(store: VaultStore, onOpen: (String) -> Unit, onAdd: () -> Unit) {
     val q = query.trim().lowercase()
     val filtered = store.items.filter { it ->
         val okQ = q.isEmpty() || it.displayTitle().lowercase().contains(q) ||
+            it.preview.lowercase().contains(q) ||
             it.fields.any { f -> f.value.lowercase().contains(q) } ||
             it.tags.any { t -> t.lowercase().contains(q) } ||
             it.type.label.lowercase().contains(q)
@@ -160,10 +164,21 @@ private fun FieldRow(f: VField, revealed: Boolean, onToggle: () -> Unit, onCopy:
 fun DetailScreen(store: VaultStore, id: String, onBack: () -> Unit, onEdit: () -> Unit, onHistory: () -> Unit) {
     val rev = store.rev
     val item = store.items.firstOrNull { it.id == id }
+    LaunchedEffect(id) { store.ensureLoadedAsync(id) }
     if (item == null) {
         Column(Modifier.fillMaxSize().padding(16.dp)) {
             ScreenHeader("ITEM NOT FOUND", onBack = onBack)
             Text("This item was deleted.", color = C.Muted, fontSize = 13.sp)
+        }
+        return
+    }
+    if (!store.isLoaded(id)) {
+        Column(Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            ScreenHeader(item.displayTitle(), onBack = onBack)
+            Spacer(Modifier.height(24.dp))
+            CircularProgressIndicator(color = C.Mint, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.height(10.dp))
+            Text("OPENING ITEM…", color = C.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
         }
         return
     }
@@ -244,6 +259,7 @@ private fun fmtTime(at: Long): String = try {
 fun HistoryScreen(store: VaultStore, id: String, onBack: () -> Unit) {
     val rev = store.rev
     val item = store.items.firstOrNull { it.id == id }
+    LaunchedEffect(id) { store.ensureLoadedAsync(id) }
     Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
         ScreenHeader("VERSION HISTORY", onBack = onBack)
         if (item == null) {

@@ -20,7 +20,10 @@ object B64 {
 }
 
 object Crypto {
-    const val PBKDF2_ITER = 120_000
+    // 40,000 iterations of PBKDF2-HMAC-SHA256: strong for a 6-digit PIN because the vault key is also
+    // wrapped by the Android Keystore, and fast enough to unlock in well under a second on a low-end phone
+    // (120,000 took several seconds on Ace's Moto Z2 Play). Old vaults re-key to this on the next unlock.
+    const val PBKDF2_ITER = 40_000
     private const val GCM_TAG = 128
     private const val KS = "AndroidKeyStore"
     private const val KEY_ALIAS = "keyring_vault_kek"

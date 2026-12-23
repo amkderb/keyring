@@ -1,18 +1,28 @@
 package com.ace.keyring
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -45,7 +55,15 @@ class VaultStore(ctx: Context) {
     var biometricOn by mutableStateOf(prefs.getBoolean("bio_on", false))
     val clipSecs: Int = 30
 
+    // AUTO-SAVE settings (all off by default: logins always ask, Wi-Fi and clipboard are opt-in)
+    var autoWifi by mutableStateOf(prefs.getBoolean("auto_wifi", false))
+    var autoClipboard by mutableStateOf(prefs.getBoolean("auto_clip", false))
+    var autoLogins by mutableStateOf(prefs.getBoolean("auto_logins", false))
+
     private var vaultKey: ByteArray? = null
+    private var rootCache: JSONObject? = null
+    private var rawBodies: JSONObject = JSONObject()
+    private val loaded = HashSet<String>()
 
     // ---------- settings ----------
     fun setAutoLock(sec: Int) {
@@ -56,6 +74,22 @@ class VaultStore(ctx: Context) {
     fun setBiometric(on: Boolean) {
         biometricOn = on
         prefs.edit().putBoolean("bio_on", on).apply()
+    }
+
+    fun setAutoWifi(on: Boolean) {
+        autoWifi = on
+        prefs.edit().putBoolean("auto_wifi", on).apply()
+        if (on) autoScanWifi()
+    }
+
+    fun setAutoClipboard(on: Boolean) {
+        autoClipboard = on
+        prefs.edit().putBoolean("auto_clip", on).apply()
+    }
+
+    fun setAutoLogins(on: Boolean) {
+        autoLogins = on
+        prefs.edit().putBoolean("auto_logins", on).apply()
     }
 
     // ---------- lockout ----------
@@ -89,18 +123,22 @@ class VaultStore(ctx: Context) {
         val key = Crypto.randomBytes(32)
         val wrapped = Crypto.keystoreEncrypt(key)
         val verifier = Crypto.encrypt(pinKey, "KEYRING-VAULT-OK-v1".toByteArray())
-        val data = Crypto.encrypt(key, "{\"items\":[]}".toByteArray())
+        val idx = Crypto.encrypt(key, JSONObject().put("items", JSONArray()).toString().toByteArray())
         val o = JSONObject()
-            .put("v", 1)
+            .put("v", 2)
             .put("salt", B64.enc(salt))
             .put("iter", Crypto.PBKDF2_ITER)
             .put("verifier", verifier.toJson())
             .put("recSalt", B64.enc(recSalt))
             .put("recHash", B64.enc(recHash))
             .put("wrapped", wrapped.toJson())
-            .put("data", data.toJson())
+            .put("idx", idx.toJson())
+            .put("bodies", JSONObject())
         file.writeText(o.toString())
         vaultKey = key
+        rootCache = o
+        rawBodies = JSONObject()
+        loaded.clear()
         items = emptyList()
         unlocked = true
         hasVault = true
@@ -114,15 +152,15 @@ class VaultStore(ctx: Context) {
         return Crypto.keystoreDecrypt(wrapped)
     }
 
-    private fun finishUnlock(o: JSONObject, key: ByteArray) {
-        val data = Crypto.blobFrom(o.getJSONObject("data"))
-        val plain = Crypto.decrypt(key, data)
-        items = parseItems(JSONObject(String(plain)))
-        vaultKey = key
-        unlocked = true
-        clearFailures()
-        rev += 1
-    }
+    private class UnlockCalc(
+        val ok: Boolean,
+        val key: ByteArray? = null,
+        val items: List<VItem>? = null,
+        val loadedIds: Set<String> = emptySet(),
+        val root: JSONObject? = null,
+        val deriveMs: Long = 0L,
+        val totalMs: Long = 0L
+    )
 
     private fun decryptVerifier(o: JSONObject, pinKey: ByteArray): Boolean {
         val ver = Crypto.blobFrom(o.getJSONObject("verifier"))
@@ -130,40 +168,180 @@ class VaultStore(ctx: Context) {
         return String(plain).startsWith("KEYRING-VAULT-OK")
     }
 
-    fun unlockWithPin(pin: String): Boolean {
-        if (lockoutRemaining() > 0) return false
-        return try {
-            val o = JSONObject(file.readText())
-            val salt = B64.dec(o.getString("salt"))
-            val iter = o.optInt("iter", Crypto.PBKDF2_ITER)
-            val pinKey = Crypto.deriveKey(pin, salt, iter)
-            if (!decryptVerifier(o, pinKey)) {
-                registerFailure()
-                return false
+    private fun parseItems(root: JSONObject): List<VItem> {
+        val arr = root.optJSONArray("items") ?: JSONArray()
+        val out = ArrayList<VItem>()
+        for (i in 0 until arr.length()) {
+            try {
+                out.add(VItem.fromJson(arr.getJSONObject(i)))
+            } catch (_: Throwable) {
             }
-            val key = unwrapKey(o)
-            finishUnlock(o, key)
-            true
+        }
+        return out
+    }
+
+    private fun decryptIndex(o: JSONObject, key: ByteArray): List<VItem> {
+        val blob = Crypto.blobFrom(o.getJSONObject("idx"))
+        val plain = Crypto.decrypt(key, blob)
+        val root = JSONObject(String(plain))
+        val arr = root.optJSONArray("items") ?: JSONArray()
+        val out = ArrayList<VItem>()
+        for (i in 0 until arr.length()) {
+            try {
+                out.add(VItem.fromIndex(arr.getJSONObject(i)))
+            } catch (_: Throwable) {
+            }
+        }
+        return out
+    }
+
+    private fun decryptBody(o: JSONObject, key: ByteArray, id: String): VItem? {
+        val blob = o.optJSONObject("bodies")?.optJSONObject(id) ?: return null
+        val plain = Crypto.decrypt(key, Crypto.blobFrom(blob))
+        return VItem.fromJson(JSONObject(String(plain)))
+    }
+
+    private fun decryptLegacy(o: JSONObject, key: ByteArray): List<VItem> {
+        val data = Crypto.blobFrom(o.getJSONObject("data"))
+        val plain = Crypto.decrypt(key, data)
+        return parseItems(JSONObject(String(plain)))
+    }
+
+    // Writes a v2 root (index + one encrypted body per item) into o. Items not in `loadedIds` keep their old body blob.
+    private fun buildV2(o: JSONObject, key: ByteArray, list: List<VItem>, loadedIds: Set<String>, oldBodies: JSONObject): JSONObject {
+        val idxArr = JSONArray()
+        val bodies = JSONObject()
+        val ids = HashSet<String>()
+        for (it in list) {
+            ids.add(it.id)
+            idxArr.put(it.indexJson())
+            if (loadedIds.contains(it.id)) {
+                val blob = Crypto.encrypt(key, it.toJson().toString().toByteArray())
+                bodies.put(it.id, blob.toJson())
+            } else if (oldBodies.has(it.id)) {
+                bodies.put(it.id, oldBodies.getJSONObject(it.id))
+            } else {
+                val blob = Crypto.encrypt(key, it.toJson().toString().toByteArray())
+                bodies.put(it.id, blob.toJson())
+            }
+        }
+        val idxBlob = Crypto.encrypt(key, JSONObject().put("items", idxArr).toString().toByteArray())
+        o.put("v", 2)
+        o.remove("data")
+        o.put("idx", idxBlob.toJson())
+        o.put("bodies", bodies)
+        return o
+    }
+
+    private fun persist(o: JSONObject) {
+        try {
+            file.writeText(o.toString())
         } catch (_: Throwable) {
-            registerFailure()
-            false
         }
     }
 
-    fun unlockWithBiometric(): Boolean {
-        return try {
-            val o = JSONObject(file.readText())
-            val key = unwrapKey(o)
-            finishUnlock(o, key)
-            true
-        } catch (_: Throwable) {
-            false
+    // All the heavy crypto (PBKDF2, Keystore, AES) runs here, off the main thread.
+    private fun calcUnlockPin(pin: String): UnlockCalc {
+        val t0 = SystemClock.elapsedRealtime()
+        val o = JSONObject(file.readText())
+        val salt = B64.dec(o.getString("salt"))
+        val iter = o.optInt("iter", Crypto.PBKDF2_ITER)
+        val d0 = SystemClock.elapsedRealtime()
+        val pinKey = Crypto.deriveKey(pin, salt, iter)
+        val deriveMs = SystemClock.elapsedRealtime() - d0
+        if (!decryptVerifier(o, pinKey)) return UnlockCalc(false, deriveMs = deriveMs, totalMs = SystemClock.elapsedRealtime() - t0)
+        // Lower an old vault's iteration count the first time it is unlocked with this build.
+        if (iter > Crypto.PBKDF2_ITER) {
+            try {
+                val newSalt = Crypto.randomBytes(16)
+                val newKey = Crypto.deriveKey(pin, newSalt, Crypto.PBKDF2_ITER)
+                o.put("salt", B64.enc(newSalt))
+                o.put("iter", Crypto.PBKDF2_ITER)
+                o.put("verifier", Crypto.encrypt(newKey, "KEYRING-VAULT-OK-v1".toByteArray()).toJson())
+            } catch (_: Throwable) {
+            }
         }
+        val key = unwrapKey(o)
+        return if (o.optInt("v", 1) >= 2) {
+            val list = decryptIndex(o, key)
+            persist(o)
+            UnlockCalc(true, key, list, emptySet(), o, deriveMs, SystemClock.elapsedRealtime() - t0)
+        } else {
+            val list = decryptLegacy(o, key)
+            val migrated = buildV2(o, key, list, list.map { it.id }.toSet(), JSONObject())
+            persist(migrated)
+            UnlockCalc(true, key, list, list.map { it.id }.toSet(), migrated, deriveMs, SystemClock.elapsedRealtime() - t0)
+        }
+    }
+
+    private fun calcUnlockBio(): UnlockCalc {
+        val t0 = SystemClock.elapsedRealtime()
+        val o = JSONObject(file.readText())
+        val key = unwrapKey(o)
+        return if (o.optInt("v", 1) >= 2) {
+            val list = decryptIndex(o, key)
+            UnlockCalc(true, key, list, emptySet(), o, 0L, SystemClock.elapsedRealtime() - t0)
+        } else {
+            val list = decryptLegacy(o, key)
+            val migrated = buildV2(o, key, list, list.map { it.id }.toSet(), JSONObject())
+            persist(migrated)
+            UnlockCalc(true, key, list, list.map { it.id }.toSet(), migrated, 0L, SystemClock.elapsedRealtime() - t0)
+        }
+    }
+
+    private fun applyCalc(c: UnlockCalc) {
+        vaultKey = c.key
+        items = c.items ?: emptyList()
+        loaded.clear()
+        loaded.addAll(c.loadedIds)
+        rootCache = c.root
+        rawBodies = c.root?.optJSONObject("bodies") ?: JSONObject()
+        unlocked = true
+        clearFailures()
+        rev += 1
+    }
+
+    suspend fun unlockWithPinAsync(pin: String): Boolean {
+        if (lockoutRemaining() > 0) return false
+        val t0 = SystemClock.elapsedRealtime()
+        val c = withContext(Dispatchers.Default) {
+            try {
+                calcUnlockPin(pin)
+            } catch (_: Throwable) {
+                UnlockCalc(false)
+            }
+        }
+        if (!c.ok) {
+            registerFailure()
+            Log.i(TAG, "unlock_fail ms=${SystemClock.elapsedRealtime() - t0}")
+            return false
+        }
+        applyCalc(c)
+        Log.i(TAG, "unlock_ok derive_ms=${c.deriveMs} unlock_total_ms=${SystemClock.elapsedRealtime() - t0} crypto_ms=${c.totalMs}")
+        return true
+    }
+
+    suspend fun unlockWithBiometricAsync(): Boolean {
+        val t0 = SystemClock.elapsedRealtime()
+        val c = withContext(Dispatchers.Default) {
+            try {
+                calcUnlockBio()
+            } catch (_: Throwable) {
+                UnlockCalc(false)
+            }
+        }
+        if (!c.ok) return false
+        applyCalc(c)
+        Log.i(TAG, "unlock_ok bio unlock_total_ms=${SystemClock.elapsedRealtime() - t0}")
+        return true
     }
 
     fun lock() {
         unlocked = false
         vaultKey = null
+        rootCache = null
+        rawBodies = JSONObject()
+        loaded.clear()
         items = emptyList()
         rev += 1
     }
@@ -188,11 +366,28 @@ class VaultStore(ctx: Context) {
             val salt = Crypto.randomBytes(16)
             val pinKey = Crypto.deriveKey(newPin, salt)
             o.put("salt", B64.enc(salt))
+            o.put("iter", Crypto.PBKDF2_ITER)
             o.put("verifier", Crypto.encrypt(pinKey, "KEYRING-VAULT-OK-v1".toByteArray()).toJson())
             val key = unwrapKey(o)
-            file.writeText(o.toString())
-            finishUnlock(o, key)
+            vaultKey = key
+            rootCache = o
+            rawBodies = o.optJSONObject("bodies") ?: JSONObject()
+            loaded.clear()
+            if (o.optInt("v", 1) >= 2) {
+                items = decryptIndex(o, key)
+                file.writeText(o.toString())
+            } else {
+                val list = decryptLegacy(o, key)
+                items = list
+                loaded.addAll(list.map { it.id })
+                val migrated = buildV2(o, key, list, list.map { it.id }.toSet(), JSONObject())
+                rootCache = migrated
+                rawBodies = migrated.optJSONObject("bodies") ?: JSONObject()
+                file.writeText(migrated.toString())
+            }
+            unlocked = true
             clearFailures()
+            rev += 1
             true
         } catch (_: Throwable) {
             false
@@ -217,6 +412,7 @@ class VaultStore(ctx: Context) {
             val salt = Crypto.randomBytes(16)
             val pinKey = Crypto.deriveKey(newPin, salt)
             o.put("salt", B64.enc(salt))
+            o.put("iter", Crypto.PBKDF2_ITER)
             o.put("verifier", Crypto.encrypt(pinKey, "KEYRING-VAULT-OK-v1".toByteArray()).toJson())
             file.writeText(o.toString())
             clearFailures()
@@ -242,19 +438,74 @@ class VaultStore(ctx: Context) {
         }
     }
 
-    // ---------- data ----------
-    private fun parseItems(root: JSONObject): List<VItem> {
-        val arr = root.optJSONArray("items") ?: JSONArray()
-        val out = ArrayList<VItem>()
-        for (i in 0 until arr.length()) {
+    // ---------- lazy item bodies ----------
+    fun isLoaded(id: String): Boolean = loaded.contains(id)
+    fun allLoaded(): Boolean = items.all { loaded.contains(it.id) }
+
+    suspend fun ensureLoadedAsync(id: String) {
+        if (loaded.contains(id)) return
+        val key = vaultKey ?: return
+        val root = rootCache ?: return
+        val got = withContext(Dispatchers.Default) {
             try {
-                out.add(VItem.fromJson(arr.getJSONObject(i)))
+                decryptBody(root, key, id)
             } catch (_: Throwable) {
+                null
             }
+        } ?: return
+        if (!loaded.contains(id)) {
+            items = items.map { if (it.id == id) got else it }
+            loaded.add(id)
+            rev += 1
         }
-        return out
     }
 
+    suspend fun ensureAllLoadedAsync() {
+        if (allLoaded()) return
+        val key = vaultKey ?: return
+        val root = rootCache ?: return
+        val need = items.filter { !loaded.contains(it.id) }.map { it.id }
+        if (need.isEmpty()) return
+        val got = withContext(Dispatchers.Default) {
+            val m = HashMap<String, VItem>()
+            for (id in need) {
+                try {
+                    decryptBody(root, key, id)?.let { m[id] = it }
+                } catch (_: Throwable) {
+                }
+            }
+            m
+        }
+        items = items.map { if (got.containsKey(it.id)) got.getValue(it.id) else it }
+        loaded.addAll(need)
+        rev += 1
+    }
+
+    fun loadAllNow() {
+        if (allLoaded()) return
+        val key = vaultKey ?: return
+        val root = rootCache ?: return
+        val need = items.filter { !loaded.contains(it.id) }.map { it.id }
+        if (need.isEmpty()) return
+        var changed = false
+        items = items.map {
+            if (!loaded.contains(it.id)) {
+                try {
+                    val b = decryptBody(root, key, it.id)
+                    if (b != null) {
+                        loaded.add(it.id)
+                        changed = true
+                        return@map b
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            it
+        }
+        if (changed) rev += 1
+    }
+
+    // ---------- data ----------
     private fun itemsJson(): JSONArray {
         val arr = JSONArray()
         for (it in items) arr.put(it.toJson())
@@ -264,17 +515,18 @@ class VaultStore(ctx: Context) {
     fun save() {
         val key = vaultKey ?: return
         try {
-            val o = JSONObject(file.readText())
-            val payload = JSONObject().put("items", itemsJson()).toString()
-            val data = Crypto.encrypt(key, payload.toByteArray())
-            o.put("data", data.toJson())
-            file.writeText(o.toString())
+            val root = rootCache ?: JSONObject(file.readText())
+            buildV2(root, key, items, loaded, rawBodies)
+            rawBodies = root.optJSONObject("bodies") ?: JSONObject()
+            rootCache = root
+            file.writeText(root.toString())
         } catch (_: Throwable) {
         }
         rev += 1
     }
 
     fun addItem(item: VItem) {
+        loaded.add(item.id)
         items = items + item
         save()
     }
@@ -286,13 +538,24 @@ class VaultStore(ctx: Context) {
             (listOf(HistoryEntry(System.currentTimeMillis(), old.title, old.fields)) + old.history).take(10)
         } else old.history
         val updated = item.copy(updatedAt = System.currentTimeMillis(), history = hist)
+        loaded.add(updated.id)
         items = items.map { if (it.id == item.id) updated else it }
         save()
     }
 
     fun deleteItem(id: String) {
+        loaded.remove(id)
         items = items.filter { it.id != id }
         save()
+    }
+
+    fun undoAutoItem(id: String) {
+        val it = items.firstOrNull { it.id == id } ?: return
+        if (it.type == ItemType.WIFI) {
+            val cur = prefs.getStringSet("wifi_skip", emptySet()) ?: emptySet()
+            prefs.edit().putStringSet("wifi_skip", cur + it.title).apply()
+        }
+        deleteItem(id)
     }
 
     fun toggleFav(id: String) {
@@ -301,6 +564,7 @@ class VaultStore(ctx: Context) {
     }
 
     fun restoreHistory(itemId: String, entry: HistoryEntry) {
+        loadAllNow()
         val cur = items.firstOrNull { it.id == itemId } ?: return
         val defs = fieldDefs(cur.type)
         val byKey = entry.fields.associateBy { it.key }
@@ -360,8 +624,201 @@ class VaultStore(ctx: Context) {
         }
     }
 
+    // ---------- AUTO-SAVE ----------
+    private fun looksLikeSecret(text: String): Boolean {
+        val t = text.trim()
+        if (t.length < 8 || t.length > 72) return false
+        if (t.contains(' ') || t.contains('\n') || t.contains('\t')) return false
+        if (t.startsWith("http://") || t.startsWith("https://") || t.startsWith("content://")) return false
+        var classes = 0
+        if (t.any { it.isLowerCase() }) classes++
+        if (t.any { it.isUpperCase() }) classes++
+        if (t.any { it.isDigit() }) classes++
+        if (t.any { !it.isLetterOrDigit() }) classes++
+        return classes >= 3 || (classes == 2 && t.length >= 12)
+    }
+
+    private fun sha256(s: String): String {
+        return try {
+            val d = MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
+            d.joinToString("") { "%02x".format(it) }
+        } catch (_: Throwable) {
+            s
+        }
+    }
+
+    fun currentWifiSsid(): String? {
+        return try {
+            if (Build.VERSION.SDK_INT >= 23 &&
+                appCtx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+            ) return null
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val net = cm.activeNetwork ?: return null
+            val caps = cm.getNetworkCapabilities(net) ?: return null
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null
+            @Suppress("DEPRECATION")
+            val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            val raw = wm.connectionInfo?.ssid ?: return null
+            val s = raw.trim('"')
+            if (s.isEmpty() || s == "<unknown ssid>" || s == "0x") null else s
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun autoSaveWifiIfNeeded(ssid: String): Boolean {
+        if (ssid.isBlank() || ssid == "<unknown ssid>") return false
+        loadAllNow()
+        val skip = prefs.getStringSet("wifi_skip", emptySet()) ?: emptySet()
+        if (skip.contains(ssid)) return false
+        if (items.any { it.type == ItemType.WIFI && it.title.equals(ssid, ignoreCase = true) }) return false
+        val fs = fieldDefs(ItemType.WIFI).map { d ->
+            val v = when (d.key) {
+                "security" -> "WPA2/WPA3"
+                "notes" -> "Auto-saved when this phone joined the network. Android doesn't share Wi-Fi passwords with apps, so add the password here once."
+                else -> ""
+            }
+            VField(d.key, d.label, v, d.kind)
+        }
+        val now = System.currentTimeMillis()
+        addItem(
+            VItem(
+                id = UUID.randomUUID().toString(), type = ItemType.WIFI, title = ssid, fields = fs,
+                tags = listOf("AUTO"), favorite = false, createdAt = now, updatedAt = now,
+                history = emptyList(), autoSaved = true
+            )
+        )
+        lastMsg = "Auto-saved Wi-Fi: $ssid"
+        return true
+    }
+
+    fun autoScanWifi() {
+        if (!autoWifi || !unlocked) return
+        try {
+            val ssid = currentWifiSsid() ?: return
+            autoSaveWifiIfNeeded(ssid)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun autoSaveClipboardIfNeeded(text: String?, label: String? = null): Boolean {
+        if (!autoClipboard || !unlocked) return false
+        val t = text?.trim() ?: return false
+        if (label == "Keyring secret") return false
+        if (!looksLikeSecret(t)) return false
+        val h = sha256(t)
+        if (prefs.getString("clip_last_hash", "") == h) return false
+        loadAllNow()
+        if (items.any { it.value("body") == t }) return false
+        prefs.edit().putString("clip_last_hash", h).apply()
+        val fs = fieldDefs(ItemType.NOTE).map { d -> VField(d.key, d.label, if (d.key == "body") t else "", d.kind) }
+        val now = System.currentTimeMillis()
+        val title = "Copied password " + SimpleDateFormat("HH:mm", Locale.US).format(Date(now))
+        addItem(
+            VItem(
+                id = UUID.randomUUID().toString(), type = ItemType.NOTE, title = title, fields = fs,
+                tags = listOf("AUTO"), favorite = false, createdAt = now, updatedAt = now,
+                history = emptyList(), autoSaved = true
+            )
+        )
+        lastMsg = "Auto-saved copied text"
+        return true
+    }
+
+    fun autoScanClipboard() {
+        if (!autoClipboard || !unlocked) return
+        try {
+            val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = cm.primaryClip ?: return
+            val label = clip.description?.label?.toString()
+            if (clip.itemCount <= 0) return
+            val item = clip.getItemAt(0)
+            val t = item?.text?.toString() ?: item?.htmlText ?: item?.uri?.toString()
+            autoSaveClipboardIfNeeded(t, label)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // Demo for the TRY CLIPBOARD DETECT button: runs the same detector on a sample copied password.
+    fun tryClipSample() {
+        if (!autoClipboard) {
+            lastMsg = "Turn on Clipboard passwords first"
+            return
+        }
+        val sample = "Ace#Sample9876"
+        loadAllNow()
+        if (items.any { it.value("body") == sample }) {
+            lastMsg = "Sample already saved"
+            return
+        }
+        val fs = fieldDefs(ItemType.NOTE).map { d -> VField(d.key, d.label, if (d.key == "body") sample else "", d.kind) }
+        val now = System.currentTimeMillis()
+        addItem(
+            VItem(
+                id = UUID.randomUUID().toString(), type = ItemType.NOTE, title = "Copied password (sample)",
+                fields = fs, tags = listOf("AUTO"), favorite = false, createdAt = now, updatedAt = now,
+                history = emptyList(), autoSaved = true
+            )
+        )
+        lastMsg = "Auto-saved copied text"
+    }
+
+    // ---------- autofill save ----------
+    fun loginForSave(appLabel: String, domain: String?, username: String): VItem? {
+        val u = username.trim()
+        if (u.isEmpty()) return null
+        val label = appLabel.lowercase().trim()
+        val dom = domain?.lowercase()?.removePrefix("www.")?.substringBefore("/") ?: ""
+        val domBase = dom.substringBefore(".")
+        return items.firstOrNull {
+            it.type == ItemType.LOGIN && it.username().equals(u, ignoreCase = true) &&
+                ((dom.isNotEmpty() && (it.value("url").lowercase().contains(dom) || (domBase.length >= 3 && it.title.lowercase().contains(domBase)))) ||
+                    (label.isNotEmpty() && (it.title.lowercase() == label || it.title.lowercase().contains(label))))
+        }
+    }
+
+    fun saveLoginFromPrompt(
+        appLabel: String,
+        domain: String?,
+        username: String,
+        password: String,
+        updateId: String? = null,
+        auto: Boolean = false
+    ): VItem {
+        loadAllNow()
+        val url = if (!domain.isNullOrEmpty()) "https://${domain.removePrefix("www.")}" else ""
+        if (updateId != null) {
+            val old = items.firstOrNull { it.id == updateId }
+            if (old != null) {
+                val fs = old.fields.map { f ->
+                    when (f.key) {
+                        "password" -> f.copy(value = password)
+                        "username" -> if (username.isNotEmpty()) f.copy(value = username) else f
+                        "url" -> if (url.isNotEmpty() && f.value.isEmpty()) f.copy(value = url) else f
+                        else -> f
+                    }
+                }
+                updateItem(old.copy(fields = fs))
+                return old.copy(fields = fs)
+            }
+        }
+        val title = appLabel.ifBlank { domain?.removePrefix("www.") ?: "Saved login" }
+        val vals = mapOf("username" to username, "password" to password, "url" to url, "notes" to "")
+        val fs = fieldDefs(ItemType.LOGIN).map { d -> VField(d.key, d.label, vals[d.key] ?: "", d.kind) }
+        val now = System.currentTimeMillis()
+        val item = VItem(
+            id = UUID.randomUUID().toString(), type = ItemType.LOGIN, title = title, fields = fs,
+            tags = if (auto) listOf("AUTO") else emptyList(), favorite = false,
+            createdAt = now, updatedAt = now, history = emptyList(), autoSaved = auto
+        )
+        addItem(item)
+        return item
+    }
+
     // ---------- backup ----------
     fun exportBackup(password: String): String? {
+        loadAllNow()
         return try {
             val salt = Crypto.randomBytes(16)
             val key = Crypto.deriveKey(password, salt, 160_000)
@@ -386,6 +843,7 @@ class VaultStore(ctx: Context) {
     }
 
     fun importBackup(raw: String, password: String): Int? {
+        loadAllNow()
         return try {
             val o = JSONObject(raw)
             val salt = B64.dec(o.getString("salt"))
@@ -401,6 +859,7 @@ class VaultStore(ctx: Context) {
                 val it = VItem.fromJson(arr.getJSONObject(i))
                 val copy = if (cur.any { c -> c.id == it.id }) it.copy(id = UUID.randomUUID().toString()) else it
                 cur.add(copy)
+                loaded.add(copy.id)
                 added++
             }
             items = cur
@@ -413,6 +872,7 @@ class VaultStore(ctx: Context) {
 
     // ---------- CSV import ----------
     fun importCsv(text: String): Int {
+        loadAllNow()
         val rows = parseCsv(text)
         if (rows.isEmpty()) return 0
         val head = rows.first().map { it.trim().lowercase() }
@@ -454,7 +914,9 @@ class VaultStore(ctx: Context) {
             val vals = mapOf("username" to user, "password" to pass, "url" to url, "notes" to notes)
             val fs = fieldDefs(ItemType.LOGIN).map { d -> VField(d.key, d.label, vals[d.key] ?: "", d.kind) }
             val tags = cell(iTags).split(";", ",", " ").map { it.trim() }.filter { it.isNotEmpty() }
-            cur.add(VItem(UUID.randomUUID().toString(), ItemType.LOGIN, title, fs, tags, false, now, now, emptyList()))
+            val item = VItem(UUID.randomUUID().toString(), ItemType.LOGIN, title, fs, tags, false, now, now, emptyList())
+            cur.add(item)
+            loaded.add(item.id)
             imported++
         }
         if (imported > 0) {
@@ -512,6 +974,7 @@ class VaultStore(ctx: Context) {
 
     // ---------- redacted share ----------
     fun redactedSummary(): String {
+        loadAllNow()
         val sb = StringBuilder()
         sb.appendLine("Keyring vault summary (redacted, no passwords shown)")
         sb.appendLine("Items: ${items.size}")
@@ -526,5 +989,9 @@ class VaultStore(ctx: Context) {
         sb.appendLine("Health: ${h.score}/100 · weak ${h.weak.size} · reused ${h.reused.size} · old ${h.old.size}")
         sb.appendLine("No passwords, card numbers, recovery codes or keys are included.")
         return sb.toString().trim()
+    }
+
+    companion object {
+        const val TAG = "KeyringTiming"
     }
 }

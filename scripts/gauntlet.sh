@@ -15,6 +15,8 @@ adb shell wm size 1080x2340 > "$OUT/wmsize.txt" 2>&1 || true
 sleep 2
 ADB_TIMEOUT=300 adb install -r "$APK" > "$OUT/install.txt" 2>&1 || { cat "$OUT/install.txt"; exit 1; }
 adb shell pm clear "$PKG" > "$OUT/clear.txt" 2>&1 || true
+adb shell pm grant "$PKG" android.permission.ACCESS_FINE_LOCATION >/dev/null 2>&1 || true
+adb shell settings put secure location_mode 3 >/dev/null 2>&1 || true
 # Notifications granted up front for the emulator
 adb logcat -c || true
 sleep 3
@@ -417,11 +419,15 @@ dump_ui 16c-more-c
 scroll_down
 sleep 1
 dump_ui 16d-more-d
-check_any "more autofill status" "Autofill service:" "$OUT/16-more.xml" "$OUT/16b-more-b.xml" "$OUT/16c-more-c.xml" "$OUT/16d-more-d.xml"
-check_any "more open autofill" "OPEN AUTOFILL SETTINGS" "$OUT/16-more.xml" "$OUT/16b-more-b.xml" "$OUT/16c-more-c.xml" "$OUT/16d-more-d.xml"
-check_any "more autofill guide" "AUTOFILL GUIDE" "$OUT/16-more.xml" "$OUT/16b-more-b.xml" "$OUT/16c-more-c.xml" "$OUT/16d-more-d.xml"
-check_any "more ask pally" "ASK PALLY - REDACTED SHARE" "$OUT/16-more.xml" "$OUT/16b-more-b.xml" "$OUT/16c-more-c.xml" "$OUT/16d-more-d.xml"
-check_any "more about version" "KEYRING v1.0" "$OUT/16-more.xml" "$OUT/16b-more-b.xml" "$OUT/16c-more-c.xml" "$OUT/16d-more-d.xml"
+scroll_down
+sleep 1
+dump_ui 16e-more-e
+MORE_XMLS="$OUT/16-more.xml $OUT/16b-more-b.xml $OUT/16c-more-c.xml $OUT/16d-more-d.xml $OUT/16e-more-e.xml"
+check_any "more autofill status" "Autofill service:" $MORE_XMLS
+check_any "more open autofill" "OPEN AUTOFILL SETTINGS" $MORE_XMLS
+check_any "more autofill guide" "AUTOFILL GUIDE" $MORE_XMLS
+check_any "more ask pally" "ASK PALLY - REDACTED SHARE" $MORE_XMLS
+check_any "more about version" "KEYRING v1.1" $MORE_XMLS
 
 scroll_top
 sleep 1
@@ -534,11 +540,106 @@ check "delete confirm" "YES, DELETE" "$OUT/28-delete-confirm.xml"
 tap_text "CANCEL" exact || true
 sleep 1
 
+# ---------- 8b. auto-save settings, save prompt, review/undo ----------
+tap_text "← BACK" exact || true
+sleep 2
+tap_text "MORE" exact || true
+sleep 2
+for i in 1 2 3 4 5; do
+  dump_ui "29-auto-$i"
+  if grep -qF "AUTO-SAVE" "$OUT/29-auto-$i.xml" 2>/dev/null; then break; fi
+  scroll_down
+  sleep 1
+done
+check_any "autosave section" "AUTO-SAVE" "$OUT"/29-auto-*.xml
+check_any "autosave wifi toggle" "Wi-Fi networks" "$OUT"/29-auto-*.xml
+check_any "autosave clipboard toggle" "Clipboard passwords" "$OUT"/29-auto-*.xml
+check_any "autosave logins toggle" "Logins from autofill" "$OUT"/29-auto-*.xml
+check_any "autosave review button" "REVIEW AUTO-SAVED" "$OUT"/29-auto-*.xml
+tap_scroll "Wi-Fi networks" 3 || true
+sleep 2
+dump_ui 29b-wifi-on
+tap_scroll "Clipboard passwords" 3 || true
+sleep 1
+tap_scroll "TRY CLIPBOARD DETECT (DEMO)" 4 || true
+sleep 2
+dump_ui 29c-clip-demo
+check "clipboard demo banner" "Auto-saved copied text" "$OUT/29c-clip-demo.xml"
+tap_scroll "REVIEW AUTO-SAVED" 4 || true
+sleep 2
+dump_ui 30-autosaved
+check "autosaved title" "AUTO-SAVED ITEMS" "$OUT/30-autosaved.xml"
+check "autosaved clip item" "Copied password (sample)" "$OUT/30-autosaved.xml"
+check "autosaved undo button" "UNDO" "$OUT/30-autosaved.xml"
+if grep -qF "AndroidWifi" "$OUT/30-autosaved.xml"; then echo "autosaved wifi item: YES" >> "$OUT/checks.txt"; else echo "autosaved wifi item: NO" >> "$OUT/checks.txt"; fi
+if grep -qF "AUTO · Wi-Fi" "$OUT/30-autosaved.xml"; then echo "autosaved auto tag: YES" >> "$OUT/checks.txt"; else echo "autosaved auto tag: NO" >> "$OUT/checks.txt"; fi
+if grep -qF "AndroidWifi" "$OUT/30-autosaved.xml"; then
+  tap_text "UNDO" exact || true
+  sleep 2
+  dump_ui 30b-undo
+  if grep -qF "AndroidWifi" "$OUT/30b-undo.xml"; then echo "autosaved undo works: NO" >> "$OUT/checks.txt"; else echo "autosaved undo works: YES" >> "$OUT/checks.txt"; fi
+fi
+tap_text "← BACK" exact || true
+sleep 2
+
+# save prompt: NOT NOW saves nothing
+tap_scroll "TRY SAVE PROMPT (DEMO)" 4 || true
+sleep 2
+dump_ui 31-save-prompt
+check "save prompt title" "SAVE THIS LOGIN FOR DEMO APP?" "$OUT/31-save-prompt.xml"
+check "save prompt username" "ace@example.com" "$OUT/31-save-prompt.xml"
+check "save prompt password hidden" "hidden" "$OUT/31-save-prompt.xml"
+check "save prompt save" "SAVE" "$OUT/31-save-prompt.xml"
+check "save prompt edit" "EDIT" "$OUT/31-save-prompt.xml"
+check "save prompt not now" "NOT NOW" "$OUT/31-save-prompt.xml"
+tap_text "NOT NOW" exact || true
+sleep 2
+tap_text "VAULT" exact || true
+sleep 2
+dump_ui 31b-vault-no-demo
+if grep -qF "Demo App" "$OUT/31b-vault-no-demo.xml"; then echo "save prompt not-now saves nothing: NO" >> "$OUT/checks.txt"; else echo "save prompt not-now saves nothing: YES" >> "$OUT/checks.txt"; fi
+
+# save prompt: SAVE saves it
+tap_text "MORE" exact || true
+sleep 2
+tap_scroll "TRY SAVE PROMPT (DEMO)" 5 || true
+sleep 2
+dump_ui 32-save-prompt-2
+tap_text "SAVE" exact || true
+sleep 2
+dump_ui 32a-saved-banner
+check "save banner shown" "Saved Demo App" "$OUT/32a-saved-banner.xml"
+tap_text "VAULT" exact || true
+sleep 2
+dump_ui 32b-vault-demo
+check "save prompt saved item" "Demo App" "$OUT/32b-vault-demo.xml"
+check "save prompt saved username" "ace@example.com" "$OUT/32b-vault-demo.xml"
+check "vault auto tag" "AUTO ·" "$OUT/32b-vault-demo.xml"
+
+# save prompt again: UPDATE offered instead of a duplicate
+tap_text "MORE" exact || true
+sleep 2
+tap_scroll "TRY SAVE PROMPT (DEMO)" 5 || true
+sleep 2
+dump_ui 33-update-prompt
+check "update offered" "ALREADY IN KEYRING" "$OUT/33-update-prompt.xml"
+check "update button" "UPDATE" "$OUT/33-update-prompt.xml"
+check "save as new button" "SAVE AS NEW" "$OUT/33-update-prompt.xml"
+tap_text "UPDATE" exact || true
+sleep 2
+dump_ui 33a-updated-banner
+check "update banner shown" "Updated Demo App" "$OUT/33a-updated-banner.xml"
+tap_text "VAULT" exact || true
+sleep 2
+dump_ui 33b-vault-updated
+check "demo still in vault" "Demo App" "$OUT/33b-vault-updated.xml"
+
 # ---------- 9. on-device storage and autofill checks ----------
 adb shell run-as $PKG ls files 2>/dev/null | tr -d '\r' > "$OUT/vault_ls.txt" || true
 if grep -qx "vault.enc" "$OUT/vault_ls.txt"; then echo "vault file written: YES" >> "$OUT/checks.txt"; else echo "vault file written: NO" >> "$OUT/checks.txt"; fi
 adb shell run-as $PKG cat files/vault.enc > "$OUT/vault.enc" 2>/dev/null || true
 if [ -s "$OUT/vault.enc" ] && ! grep -q "GitHub" "$OUT/vault.enc" 2>/dev/null; then echo "vault encrypted at rest: YES" >> "$OUT/checks.txt"; else echo "vault encrypted at rest: NO" >> "$OUT/checks.txt"; fi
+if grep -qF '"bodies"' "$OUT/vault.enc" 2>/dev/null && grep -qF '"idx"' "$OUT/vault.enc" 2>/dev/null; then echo "vault v2 lazy bodies: YES" >> "$OUT/checks.txt"; else echo "vault v2 lazy bodies: NO" >> "$OUT/checks.txt"; fi
 adb shell dumpsys package $PKG 2>/dev/null | grep -i "KeyringAutofillService" > "$OUT/autofill_pkg.txt" || true
 if [ -s "$OUT/autofill_pkg.txt" ]; then echo "autofill service declared: YES" >> "$OUT/checks.txt"; else echo "autofill service declared: NO" >> "$OUT/checks.txt"; fi
 adb shell settings put secure autofill_service "$PKG/.KeyringAutofillService" > "$OUT/autofill_set.txt" 2>&1 || true
@@ -549,6 +650,9 @@ if [ -s "$OUT/autofill_bound.txt" ]; then echo "autofill service bound: YES" >> 
 # ---------- logs ----------
 adb logcat -d | grep -i "FATAL EXCEPTION" > "$OUT/crash.txt" || true
 adb logcat -d > "$OUT/logcat.txt" || true
+UT=$(grep -o 'unlock_total_ms=[0-9]*' "$OUT/logcat.txt" 2>/dev/null | tail -1 | cut -d= -f2)
+if [ -n "$UT" ] && [ "$UT" -lt 1500 ]; then echo "unlock under 1500ms (${UT}ms): YES" >> "$OUT/checks.txt"; else echo "unlock under 1500ms (${UT}ms): NO" >> "$OUT/checks.txt"; fi
+if grep -q 'unlock_ok' "$OUT/logcat.txt" 2>/dev/null; then echo "unlock timing logged: YES" >> "$OUT/checks.txt"; else echo "unlock timing logged: NO" >> "$OUT/checks.txt"; fi
 PID=$(adb shell pidof "$PKG" | tr -d '\r' || true)
 echo "pid: $PID" > "$OUT/pid.txt"
 if [ -n "$PID" ]; then echo "app alive at end: YES" >> "$OUT/checks.txt"; else echo "app alive at end: NO" >> "$OUT/checks.txt"; fi
