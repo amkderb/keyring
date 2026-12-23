@@ -114,9 +114,9 @@ fun MoreScreen(store: VaultStore, resumeTick: Int, onNav: (Route) -> Unit) {
             Spacer(Modifier.height(14.dp))
             SectionTitle("AUTO-SAVE")
             KCard(accent = if (store.autoWifi || store.autoClipboard || store.autoLogins) C.Emerald else C.Border) {
-                SwitchRow("Wi-Fi networks", "When you join a Wi-Fi, save its name automatically", store.autoWifi) { store.setAutoWifi(it) }
-                SwitchRow("Clipboard passwords", "Text you copy that looks like a password or code, saved when you open Keyring", store.autoClipboard) { store.setAutoClipboard(it) }
-                SwitchRow("Logins from autofill", "OFF = always ask before saving. ON = save logins without asking", store.autoLogins) { store.setAutoLogins(it) }
+                SwitchRow("Wi-Fi networks", "When you join a Wi-Fi, save its name automatically", store.autoWifi) { store.setAutoWifiEnabled(it) }
+                SwitchRow("Clipboard passwords", "Text you copy that looks like a password or code, saved when you open Keyring", store.autoClipboard) { store.setAutoClipboardEnabled(it) }
+                SwitchRow("Logins from autofill", "OFF = always ask before saving. ON = save logins without asking", store.autoLogins) { store.setAutoLoginsEnabled(it) }
                 Spacer(Modifier.height(4.dp))
                 Text("Auto-saved items get an AUTO tag. Android does not share Wi-Fi passwords with apps, so a saved network keeps its name and you add the password once. Logins stay OFF by default and always ask.", color = C.Muted, fontSize = 10.sp)
                 Spacer(Modifier.height(8.dp))

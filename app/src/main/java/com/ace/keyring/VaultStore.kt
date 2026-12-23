@@ -76,18 +76,18 @@ class VaultStore(ctx: Context) {
         prefs.edit().putBoolean("bio_on", on).apply()
     }
 
-    fun setAutoWifi(on: Boolean) {
+    fun setAutoWifiEnabled(on: Boolean) {
         autoWifi = on
         prefs.edit().putBoolean("auto_wifi", on).apply()
         if (on) autoScanWifi()
     }
 
-    fun setAutoClipboard(on: Boolean) {
+    fun setAutoClipboardEnabled(on: Boolean) {
         autoClipboard = on
         prefs.edit().putBoolean("auto_clip", on).apply()
     }
 
-    fun setAutoLogins(on: Boolean) {
+    fun setAutoLoginsEnabled(on: Boolean) {
         autoLogins = on
         prefs.edit().putBoolean("auto_logins", on).apply()
     }
