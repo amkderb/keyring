@@ -15,6 +15,12 @@ adb shell wm size 1080x2340 > "$OUT/wmsize.txt" 2>&1 || true
 sleep 2
 ADB_TIMEOUT=300 adb install -r "$APK" > "$OUT/install.txt" 2>&1 || { cat "$OUT/install.txt"; exit 1; }
 adb shell pm clear "$PKG" > "$OUT/clear.txt" 2>&1 || true
+# Turn off the soft keyboard so it never covers the form or eats swipe gestures
+adb shell ime list -s 2>/dev/null | tr -d '\r' > "$OUT/imes.txt" || true
+while IFS= read -r ime; do
+  [ -n "$ime" ] && adb shell ime disable "$ime" >/dev/null 2>&1 || true
+done < "$OUT/imes.txt"
+adb shell settings put secure show_ime_with_hard_keyboard 0 >/dev/null 2>&1 || true
 # Notifications granted up front for the emulator
 adb logcat -c || true
 sleep 3
@@ -54,6 +60,11 @@ shot() {
   sleep "$2"
   adb exec-out screencap -p > "$OUT/$1.png" 2>/dev/null || true
   if [ ! -s "$OUT/$1.png" ]; then
+    rm -f "$OUT/$1.png"
+    # Secure windows block screencap; the emulator's own framebuffer capture still works
+    timeout 20 adb emu screenrecord screenshot "$(pwd)/$OUT/$1.png" >/dev/null 2>&1 || true
+  fi
+  if [ ! -s "$OUT/$1.png" ]; then
     sleep 2
     adb exec-out screencap -p > "$OUT/$1.png" 2>/dev/null || true
   fi
@@ -84,7 +95,7 @@ kb_off() {
 }
 
 scroll_down() {
-  adb shell input swipe $((W / 2)) $((H * 78 / 100)) $((W / 2)) $((H * 38 / 100)) 320 || true
+  adb shell input swipe $((W / 2)) $((H * 55 / 100)) $((W / 2)) $((H * 25 / 100)) 320 || true
   sleep 2
 }
 
@@ -337,7 +348,7 @@ check "detail password revealed" "123456" "$OUT/11b-reveal.xml"
 tap_text "COPY" exact || true
 sleep 1
 dump_ui 11c-copied
-check "copy banner shown" "Copied" "$OUT/11c-copied.xml"
+check "copy banner shown" "copied - clears in 30s" "$OUT/11c-copied.xml"
 check "copy clears in 30s" "clears in 30s" "$OUT/11c-copied.xml"
 tap_text "☆ FAVOURITE" exact || true
 sleep 1
