@@ -1,0 +1,87 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Make the signing key if it is missing
+        run: |
+          if [ ! -f keyring.p12 ]; then
+            keytool -genkeypair -keystore keyring.p12 -storetype PKCS12 -storepass keyringkey -keypass keyringkey -alias keyring -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Keyring, O=Ace, C=EG"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add keyring.p12
+            git commit -m "Create the fixed signing key [skip ci]"
+            git push origin HEAD:main
+          fi
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.9'
+
+      - name: Build the APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Short code for this build
+        id: sha
+        run: echo "short=$(echo $GITHUB_SHA | cut -c1-7)" >> "$GITHUB_OUTPUT"
+
+      - name: Name it
+        run: |
+          SHORT="${{ steps.sha.outputs.short }}"
+          ls -la app/build/outputs/apk/debug/ || true
+          A64="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*arm64-v8a*.apk' | head -1)"
+          A32="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*armeabi-v7a*.apk' | head -1)"
+          UNI="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*universal*.apk' | head -1)"
+          FALLBACK="$(find app/build/outputs/apk/debug -maxdepth 1 -name 'app-debug.apk' | head -1)"
+          if [ -z "$FALLBACK" ]; then FALLBACK="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -1)"; fi
+          if [ -z "$A64" ]; then A64="${UNI:-$FALLBACK}"; fi
+          if [ -z "$A32" ]; then A32="${UNI:-$FALLBACK}"; fi
+          echo "arm64: $A64"
+          echo "arm32: $A32"
+          test -n "$A64"
+          test -n "$A32"
+          cp "$A64" "keyring-arm64-$SHORT.apk"
+          cp "$A32" "keyring-arm32-$SHORT.apk"
+          cp "$A64" "keyring-$SHORT.apk"
+          cp "$A64" keyring.apk
+          ls -la keyring*.apk
+
+      - name: Check the APK signature
+        run: |
+          SHORT="${{ steps.sha.outputs.short }}"
+          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$APKSIGNER" verify --verbose --print-certs "keyring-arm64-$SHORT.apk"
+
+      - name: Publish it
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Keyring APK
+          body: 'Keyring, built from the latest commit. Tap the .apk file with the short code in its name, that is the newest one. Use the arm64 file on a 64-bit phone and the arm32 file on an older 32-bit phone.'
+          files: |
+            keyring-arm64-${{ steps.sha.outputs.short }}.apk
+            keyring-arm32-${{ steps.sha.outputs.short }}.apk
+            keyring-${{ steps.sha.outputs.short }}.apk
+            keyring.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
