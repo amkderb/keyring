@@ -1,11 +1,16 @@
 package com.ace.keyring
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,12 +48,22 @@ sealed interface Route {
     data object ChangePin : Route
     data object Recovery : Route
     data object AutoSaved : Route
+    data object TwoFa : Route
 }
 
 class MainActivity : ComponentActivity() {
     private var resumeTick by mutableStateOf(0)
     private lateinit var vault: VaultStore
     private var bgAt = 0L
+    // Lock the moment the screen goes off, whatever the auto-lock delay says.
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF && ::vault.isInitialized && vault.unlocked) {
+                vault.lock()
+            }
+        }
+    }
+    private var screenOffRegistered = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,6 +79,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (!screenOffRegistered) {
+            try {
+                ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
+                screenOffRegistered = true
+            } catch (_: Throwable) {
+            }
+        }
         if (::vault.isInitialized && bgAt > 0L && vault.unlocked && vault.autoLockSecs > 0 &&
             SystemClock.elapsedRealtime() - bgAt > vault.autoLockSecs * 1000L
         ) {
@@ -74,6 +96,17 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         bgAt = SystemClock.elapsedRealtime()
+    }
+
+    override fun onDestroy() {
+        if (screenOffRegistered) {
+            try {
+                unregisterReceiver(screenOff)
+            } catch (_: Throwable) {
+            }
+            screenOffRegistered = false
+        }
+        super.onDestroy()
     }
 }
 
@@ -130,7 +163,12 @@ fun VaultShell(store: VaultStore, resumeTick: Int) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (current == null) {
                     when (tab) {
-                        0 -> VaultHome(store, onOpen = { push(Route.Detail(it)) }, onAdd = { push(Route.AddPick) })
+                        0 -> VaultHome(
+                            store,
+                            onOpen = { push(Route.Detail(it)) },
+                            onAdd = { push(Route.AddPick) },
+                            onTwoFa = { push(Route.TwoFa) }
+                        )
                         1 -> HealthScreen(store, onOpen = { push(Route.Detail(it)) })
                         2 -> GeneratorScreen(store)
                         else -> MoreScreen(store, resumeTick) { push(it) }
@@ -158,6 +196,12 @@ fun VaultShell(store: VaultStore, resumeTick: Int) {
                         is Route.ChangePin -> ChangePinScreen(store, onBack = { pop() })
                         is Route.Recovery -> RecoveryScreen(store, onBack = { pop() })
                         is Route.AutoSaved -> AutoSavedScreen(store, onBack = { pop() })
+                        is Route.TwoFa -> TwoFaScreen(
+                            store,
+                            onBack = { pop() },
+                            onOpen = { id -> stack = stack.dropLast(1) + Route.Detail(id) },
+                            onAdd = { stack = stack.dropLast(1) + Route.Edit(ItemType.LOGIN, null) }
+                        )
                     }
                 }
             }

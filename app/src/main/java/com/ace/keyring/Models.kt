@@ -30,6 +30,7 @@ fun fieldDefs(type: ItemType): List<FieldDef> = when (type) {
         FieldDef("username", "Username", FieldKind.TEXT),
         FieldDef("password", "Password", FieldKind.SECRET),
         FieldDef("url", "Website", FieldKind.TEXT),
+        FieldDef("totp", "2FA secret / key", FieldKind.SECRET),
         FieldDef("notes", "Notes", FieldKind.MULTILINE)
     )
     ItemType.WIFI -> listOf(

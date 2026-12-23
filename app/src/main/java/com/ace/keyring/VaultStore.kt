@@ -3,13 +3,16 @@ package com.ace.keyring
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
+import android.provider.MediaStore
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -549,6 +552,26 @@ class VaultStore(ctx: Context) {
         save()
     }
 
+    // Copy an item: same fields and tags, a " (copy)" title and its own id, no history.
+    fun duplicateItem(id: String): String? {
+        loadAllNow()
+        val old = items.firstOrNull { it.id == id } ?: return null
+        val now = System.currentTimeMillis()
+        val copy = old.copy(
+            id = UUID.randomUUID().toString(),
+            title = (old.displayTitle() + " (copy)").take(80),
+            createdAt = now,
+            updatedAt = now,
+            history = emptyList(),
+            autoSaved = false
+        )
+        addItem(copy)
+        lastMsg = "Duplicated ${old.displayTitle()}"
+        return copy.id
+    }
+
+    fun itemsWithTwoFactor(): List<VItem> = items.filter { it.value("totp").isNotBlank() }
+
     fun undoAutoItem(id: String) {
         val it = items.firstOrNull { it.id == id } ?: return
         if (it.type == ItemType.WIFI) {
@@ -817,6 +840,117 @@ class VaultStore(ctx: Context) {
     }
 
     // ---------- backup ----------
+    // Plain, unencrypted CSV of every item (wallets, spreadsheets, another manager).
+    // Written into the app's export folder; the screen warns before sharing it.
+    fun exportCsv(): String? {
+        loadAllNow()
+        return try {
+            val sb = StringBuilder()
+            sb.append("name,type,username,password,url,notes,tags\n")
+            for (it in items) {
+                val row = listOf(
+                    it.displayTitle(), it.type.label, it.username(), it.password(),
+                    it.value("url").ifEmpty { it.value("website") }, it.value("notes"),
+                    it.tags.joinToString("; ")
+                )
+                sb.append(row.joinToString(",") { c -> csvCell(c) }).append("\n")
+            }
+            backupDir.mkdirs()
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+            val f = File(backupDir, "keyring-plain-$stamp.csv")
+            f.writeText(sb.toString())
+            lastMsg = "CSV export written"
+            f.absolutePath
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun csvCell(v: String): String {
+        val needs = v.contains(',') || v.contains('"') || v.contains('\n') || v.contains('\r')
+        val body = v.replace("\"", "\"\"")
+        return if (needs) "\"$body\"" else body
+    }
+
+    // Copies a file the app wrote into the phone's own Downloads folder so it survives
+    // clearing app data and shows up in any file manager. Returns the name it was saved as.
+    fun saveToDownloads(path: String): String? {
+        return try {
+            val src = File(path)
+            if (!src.exists()) return null
+            val name = src.name
+            if (Build.VERSION.SDK_INT >= 29) {
+                val cv = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Keyring")
+                }
+                val uri = appCtx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return null
+                appCtx.contentResolver.openOutputStream(uri)?.use { out -> src.inputStream().use { it.copyTo(out) } } ?: return null
+                lastMsg = "Saved to Downloads/Keyring"
+                name
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Keyring")
+                dir.mkdirs()
+                val dst = File(dir, name)
+                src.inputStream().use { inp -> dst.outputStream().use { out -> inp.copyTo(out) } }
+                lastMsg = "Saved to Downloads/Keyring"
+                dst.absolutePath
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    // Bitwarden's "export vault" JSON (unencrypted .json). Only login items are imported.
+    fun importBitwardenJson(text: String): Int {
+        loadAllNow()
+        return try {
+            val root = JSONObject(text)
+            val arr = root.optJSONArray("items") ?: return 0
+            val cur = items.toMutableList()
+            val now = System.currentTimeMillis()
+            var added = 0
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.optString("type").equals("login", ignoreCase = true).not()) {
+                    val numericType = o.optInt("type", -1)
+                    if (numericType != 1) continue
+                }
+                val login = o.optJSONObject("login") ?: continue
+                val user = login.optString("username")
+                val pass = login.optString("password")
+                if (user.isBlank() && pass.isBlank()) continue
+                var url = ""
+                val uris = login.optJSONArray("uris")
+                if (uris != null && uris.length() > 0) {
+                    url = uris.optJSONObject(0)?.optString("uri") ?: ""
+                }
+                val title = o.optString("name").ifBlank {
+                    url.removePrefix("https://").removePrefix("http://").substringBefore("/").ifEmpty { "Imported login" }
+                }
+                val notes = o.optString("notes")
+                val vals = mapOf("username" to user, "password" to pass, "url" to url, "notes" to notes)
+                val fs = fieldDefs(ItemType.LOGIN).map { d -> VField(d.key, d.label, vals[d.key] ?: "", d.kind) }
+                val tags = ArrayList<String>()
+                val folders = o.optString("folderId")
+                if (folders.isNotBlank()) tags.add("imported")
+                cur.add(VItem(UUID.randomUUID().toString(), ItemType.LOGIN, title, fs, tags, false, now, now, emptyList()))
+                loaded.add(cur.last().id)
+                added++
+            }
+            if (added > 0) {
+                items = cur
+                save()
+                lastMsg = "Imported $added logins"
+            }
+            added
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
     fun exportBackup(password: String): String? {
         loadAllNow()
         return try {

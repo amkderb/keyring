@@ -292,6 +292,9 @@ check "vault empty state" "Your vault is empty" "$OUT/06-vault.xml"
 check "nav health" "HEALTH" "$OUT/06-vault.xml"
 check "nav generator" "GENERATOR" "$OUT/06-vault.xml"
 check "nav more" "MORE" "$OUT/06-vault.xml"
+check "vault sort a-z" "A-Z" "$OUT/06-vault.xml"
+check "vault sort newest" "NEWEST" "$OUT/06-vault.xml"
+check "vault 2fa button" "2FA" "$OUT/06-vault.xml"
 
 # ---------- 2. add a login ----------
 tap_text "+ ADD ITEM" exact || true
@@ -308,6 +311,7 @@ dump_ui 08-edit
 check "edit title" "NEW LOGIN" "$OUT/08-edit.xml"
 check "edit generate" "GENERATE" "$OUT/08-edit.xml"
 check "edit title field" "Title field" "$OUT/08-edit.xml"
+check "edit 2fa field" "2FA secret / key" "$OUT/08-edit.xml"
 type_in_field "Title field" "GitHub" 3
 type_in_field "Username field" "ace" 3
 type_in_field "Password field" "123456" 4
@@ -335,6 +339,7 @@ check "detail strength section" "PASSWORD STRENGTH" "$OUT/11-detail.xml"
 check "detail show" "SHOW" "$OUT/11-detail.xml"
 check "detail copy" "COPY" "$OUT/11-detail.xml"
 check "detail history button" "HISTORY (0)" "$OUT/11-detail.xml"
+check "detail duplicate button" "DUPLICATE" "$OUT/11-detail.xml"
 tap_text "SHOW" exact || true
 sleep 1
 dump_ui 11b-reveal
@@ -399,6 +404,19 @@ check "health reused heading" "REUSED" "$OUT/15-health.xml"
 check "health old heading" "OLD" "$OUT/15-health.xml"
 check "health lists item" "GitHub" "$OUT/15-health.xml"
 
+# ---------- 5b. 2FA codes screen (empty, then with a secret at the end) ----------
+tap_text "VAULT" exact || true
+sleep 2
+tap_text "2FA" exact || true
+sleep 2
+shot 15b-2fa 1
+dump_ui 15b-2fa
+check "2fa screen title" "2FA CODES" "$OUT/15b-2fa.xml"
+check "2fa empty state" "No 2FA keys yet" "$OUT/15b-2fa.xml"
+check "2fa add button" "ADD A LOGIN WITH A 2FA KEY" "$OUT/15b-2fa.xml"
+tap_text "← BACK" exact || true
+sleep 2
+
 # ---------- 6. more: settings, autofill, guide, backup, ask pally ----------
 tap_text "MORE" exact || true
 sleep 2
@@ -427,7 +445,7 @@ check_any "more autofill status" "Autofill service:" $MORE_XMLS
 check_any "more open autofill" "OPEN AUTOFILL SETTINGS" $MORE_XMLS
 check_any "more autofill guide" "AUTOFILL GUIDE" $MORE_XMLS
 check_any "more ask pally" "ASK PALLY - REDACTED SHARE" $MORE_XMLS
-check_any "more about version" "KEYRING v1.1" $MORE_XMLS
+check_any "more about version" "KEYRING v1.2" $MORE_XMLS
 
 scroll_top
 sleep 1
@@ -459,9 +477,21 @@ sleep 2
 dump_ui 19-backup-done
 check "backup saved text" "Saved backup:" "$OUT/19-backup-done.xml"
 check "backup share button" "SHARE BACKUP" "$OUT/19-backup-done.xml"
+# 1.2 additions on this screen: plain CSV export, Save to Downloads, Bitwarden JSON import
+tap_scroll "EXPORT CSV" 4 || true
+sleep 2
+dump_ui 19b-csv
+check "csv written banner" "CSV written" "$OUT/19b-csv.xml"
+check "csv share button" "SHARE CSV" "$OUT/19b-csv.xml"
+check_any "save to downloads button" "SAVE TO DOWNLOADS" "$OUT/18-backup.xml" "$OUT/19-backup-done.xml" "$OUT/19b-csv.xml"
+tap_scroll "CHOOSE BITWARDEN JSON" 3 || true
+sleep 1
+dump_ui 19c-bitwarden
+check "bitwarden row" "CHOOSE BITWARDEN JSON" "$OUT/19c-bitwarden.xml"
 adb shell ls /sdcard/Android/data/$PKG/files/export 2>/dev/null | tr -d '\r' > "$OUT/backup_ls.txt" || true
 if [ ! -s "$OUT/backup_ls.txt" ]; then adb shell run-as $PKG ls files/export 2>/dev/null | tr -d '\r' > "$OUT/backup_ls.txt" || true; fi
 if grep -qi "keyring-backup" "$OUT/backup_ls.txt"; then echo "backup file written: YES" >> "$OUT/checks.txt"; else echo "backup file written: NO" >> "$OUT/checks.txt"; fi
+if grep -qi "keyring-plain.*\.csv" "$OUT/backup_ls.txt"; then echo "csv file written: YES" >> "$OUT/checks.txt"; else echo "csv file written: NO" >> "$OUT/checks.txt"; fi
 tap_text "← BACK" exact || true
 sleep 2
 
@@ -633,6 +663,33 @@ tap_text "VAULT" exact || true
 sleep 2
 dump_ui 33b-vault-updated
 check "demo still in vault" "Demo App" "$OUT/33b-vault-updated.xml"
+
+# ---------- 8c. 2FA secret -> live code ----------
+tap_text "VAULT" exact || true
+sleep 2
+tap_text "GitHub" exact || true
+sleep 2
+tap_text "EDIT" exact || true
+sleep 2
+type_in_field "2FA secret / key" "JBSWY3DPEHPK3PXP" 5
+sleep 1
+scroll_down
+sleep 1
+tap_scroll "SAVE ITEM" 5 || true
+sleep 2
+tap_text "← BACK" exact || true
+sleep 2
+tap_text "2FA" exact || true
+sleep 3
+shot 34-2fa-live 1
+
+dump_ui 34-2fa-live
+check "2fa live item" "GitHub" "$OUT/34-2fa-live.xml"
+check "2fa live timer" "changes every 30s" "$OUT/34-2fa-live.xml"
+check "2fa live copy" "COPY CODE" "$OUT/34-2fa-live.xml"
+if grep -qE "[0-9]{3} [0-9]{3}" "$OUT/34-2fa-live.xml"; then echo "2fa live code shown: YES" >> "$OUT/checks.txt"; else echo "2fa live code shown: NO" >> "$OUT/checks.txt"; fi
+tap_text "← BACK" exact || true
+sleep 2
 
 # ---------- 9. on-device storage and autofill checks ----------
 adb shell run-as $PKG ls files 2>/dev/null | tr -d '\r' > "$OUT/vault_ls.txt" || true

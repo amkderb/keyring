@@ -38,11 +38,14 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun VaultHome(store: VaultStore, onOpen: (String) -> Unit, onAdd: () -> Unit) {
+fun VaultHome(store: VaultStore, onOpen: (String) -> Unit, onAdd: () -> Unit, onTwoFa: () -> Unit) {
     val rev = store.rev
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("ALL") }
+    var sort by remember { mutableStateOf("A-Z") }
+    var tag by remember { mutableStateOf("") }
     val q = query.trim().lowercase()
+    val allTags = remember(rev) { store.items.flatMap { it.tags }.distinct().sorted().take(12) }
     val filtered = store.items.filter { it ->
         val okQ = q.isEmpty() || it.displayTitle().lowercase().contains(q) ||
             it.preview.lowercase().contains(q) ||
@@ -54,8 +57,15 @@ fun VaultHome(store: VaultStore, onOpen: (String) -> Unit, onAdd: () -> Unit) {
             "FAV" -> it.favorite
             else -> ItemType.values().firstOrNull { t -> t.short == filter }?.let { t -> it.type == t } ?: true
         }
-        okQ && okF
-    }.sortedWith(compareByDescending<VItem> { it.favorite }.thenBy { it.displayTitle().lowercase() })
+        val okTag = tag.isEmpty() || it.tags.any { t -> t.equals(tag, ignoreCase = true) }
+        okQ && okF && okTag
+    }
+    val sorted = when (sort) {
+        "NEWEST" -> filtered.sortedByDescending { it.createdAt }
+        "UPDATED" -> filtered.sortedByDescending { it.updatedAt }
+        "TYPE" -> filtered.sortedWith(compareBy<VItem> { it.type.label }.thenBy { it.displayTitle().lowercase() })
+        else -> filtered.sortedWith(compareByDescending<VItem> { it.favorite }.thenBy { it.displayTitle().lowercase() })
+    }
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
@@ -76,10 +86,28 @@ fun VaultHome(store: VaultStore, onOpen: (String) -> Unit, onAdd: () -> Unit) {
                 PChip("★ FAV", filter == "FAV") { filter = "FAV" }
                 for (t in ItemType.values()) PChip(t.short, filter == t.short) { filter = t.short }
             }
-            Spacer(Modifier.height(4.dp))
-            PButton("+ ADD ITEM", modifier = Modifier.fillMaxWidth()) { onAdd() }
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                PChip("A-Z", sort == "A-Z") { sort = "A-Z" }
+                PChip("NEWEST", sort == "NEWEST") { sort = "NEWEST" }
+                PChip("UPDATED", sort == "UPDATED") { sort = "UPDATED" }
+                PChip("BY TYPE", sort == "TYPE") { sort = "TYPE" }
+            }
+            if (allTags.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    PChip("TAGS: ALL", tag.isEmpty()) { tag = "" }
+                    for (t in allTags) PChip("#$t", tag.equals(t, ignoreCase = true)) { tag = t }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth()) {
+                PButton("+ ADD ITEM", modifier = Modifier.weight(1f)) { onAdd() }
+                Spacer(Modifier.width(8.dp))
+                PGhostButton("2FA", fg = C.Gold) { onTwoFa() }
+            }
             Spacer(Modifier.height(8.dp))
-            SectionTitle("YOUR VAULT", "${filtered.size} shown")
+            SectionTitle("YOUR VAULT", "${sorted.size} shown")
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
             if (store.items.isEmpty()) {
@@ -88,12 +116,12 @@ fun VaultHome(store: VaultStore, onOpen: (String) -> Unit, onAdd: () -> Unit) {
                     Spacer(Modifier.height(4.dp))
                     Text("Tap + ADD ITEM and pick what you want to save: a login, Wi-Fi password, card, ID, secure note and more.", color = C.Muted, fontSize = 12.sp)
                 }
-            } else if (filtered.isEmpty()) {
+            } else if (sorted.isEmpty()) {
                 KCard {
                     Text("Nothing matches that search.", color = C.Muted, fontSize = 13.sp)
                 }
             } else {
-                for (it in filtered) {
+                for (it in sorted) {
                     ItemRow(it, onClick = { onOpen(it.id) }, onFav = { store.toggleFav(it.id) })
                 }
             }
@@ -227,6 +255,11 @@ fun DetailScreen(store: VaultStore, id: String, onBack: () -> Unit, onEdit: () -
                 PButton("EDIT", modifier = Modifier.weight(1f)) { onEdit() }
                 Spacer(Modifier.width(8.dp))
                 PGhostButton("HISTORY (${item.history.size})", modifier = Modifier.weight(1f)) { onHistory() }
+            }
+            Spacer(Modifier.height(8.dp))
+            PGhostButton("DUPLICATE", modifier = Modifier.fillMaxWidth(), fg = C.Muted) {
+                val newId = store.duplicateItem(item.id)
+                if (newId != null) onBack()
             }
             Spacer(Modifier.height(8.dp))
             if (!confirmDelete) {

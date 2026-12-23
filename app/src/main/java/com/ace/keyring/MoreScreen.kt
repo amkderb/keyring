@@ -87,6 +87,8 @@ fun MoreScreen(store: VaultStore, resumeTick: Int, onNav: (Route) -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     PGhostButton("NEW RECOVERY CODE", modifier = Modifier.weight(1f), fg = C.Gold) { onNav(Route.Recovery) }
                 }
+                Spacer(Modifier.height(8.dp))
+                PGhostButton("2FA CODES", modifier = Modifier.fillMaxWidth(), fg = C.Gold) { onNav(Route.TwoFa) }
             }
             Spacer(Modifier.height(14.dp))
             SectionTitle("BACKUP & TRANSFER")
@@ -236,6 +238,11 @@ fun BackupScreen(store: VaultStore, onBack: () -> Unit) {
     var impPw by remember { mutableStateOf("") }
     var impErr by remember { mutableStateOf("") }
     var impMsg by remember { mutableStateOf("") }
+    var csvPath by remember { mutableStateOf("") }
+    var csvMsg by remember { mutableStateOf("") }
+    var savedTo by remember { mutableStateOf("") }
+    var bwMsg by remember { mutableStateOf("") }
+    var bwErr by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
@@ -245,6 +252,24 @@ fun BackupScreen(store: VaultStore, onBack: () -> Unit) {
                 impMsg = ""
             } catch (_: Throwable) {
                 impErr = "Couldn't read that file"
+            }
+        }
+    }
+    val bwPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                val n = store.importBitwardenJson(text)
+                if (n > 0) {
+                    bwMsg = "Imported $n logins from Bitwarden JSON"
+                    bwErr = ""
+                } else {
+                    bwErr = "No login items found in that JSON"
+                    bwMsg = ""
+                }
+            } catch (_: Throwable) {
+                bwErr = "Couldn't read that file"
+                bwMsg = ""
             }
         }
     }
@@ -295,6 +320,58 @@ fun BackupScreen(store: VaultStore, onBack: () -> Unit) {
                             store.lastMsg = "Couldn't share"
                         }
                     }
+                    Spacer(Modifier.height(6.dp))
+                    PGhostButton("SAVE TO DOWNLOADS", modifier = Modifier.fillMaxWidth()) {
+                        val n = store.saveToDownloads(expPath)
+                        if (n == null) {
+                            store.lastMsg = "Couldn't save it to Downloads"
+                        } else {
+                            savedTo = n
+                        }
+                    }
+                    if (savedTo.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("In Downloads/Keyring: $savedTo", color = C.Mint, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            KCard(accent = C.Orange.copy(alpha = 0.4f)) {
+                SectionTitle("PLAIN CSV EXPORT", "NOT encrypted")
+                Text("Write every item to a plain CSV file. This one is NOT encrypted: anyone who opens the file can read the passwords, so use it only to move into another manager and delete it after.", color = C.Muted, fontSize = 11.sp)
+                Spacer(Modifier.height(8.dp))
+                PButton("EXPORT CSV", modifier = Modifier.fillMaxWidth(), bg = C.Orange, fg = C.Ink) {
+                    val p = store.exportCsv()
+                    csvPath = p ?: ""
+                    csvMsg = if (p == null) "Couldn't write the CSV" else "CSV written"
+                }
+                if (csvMsg.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(csvMsg, color = if (csvPath.isEmpty()) C.Danger else C.Mint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                if (csvPath.isNotEmpty()) {
+                    Text(File(csvPath).name, color = C.Text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth()) {
+                        PGhostButton("SHARE CSV", modifier = Modifier.weight(1f), fg = C.Gold) {
+                            try {
+                                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", File(csvPath))
+                                val i = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/csv"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                ctx.startActivity(Intent.createChooser(i, "Share CSV"))
+                            } catch (_: Throwable) {
+                                store.lastMsg = "Couldn't share"
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        PGhostButton("SAVE TO DOWNLOADS", modifier = Modifier.weight(1f)) {
+                            val n = store.saveToDownloads(csvPath)
+                            if (n == null) store.lastMsg = "Couldn't save it to Downloads" else savedTo = n
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -330,6 +407,19 @@ fun BackupScreen(store: VaultStore, onBack: () -> Unit) {
                 if (impMsg.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     Text(impMsg, color = C.Mint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Bitwarden JSON", color = C.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("Pick the .json file Bitwarden's Export vault button makes (file format .json, not the encrypted one). Every login in it is added here; nothing already in this vault is touched.", color = C.Muted, fontSize = 11.sp)
+                Spacer(Modifier.height(8.dp))
+                PGhostButton("CHOOSE BITWARDEN JSON", modifier = Modifier.fillMaxWidth()) { bwPicker.launch(arrayOf("*/*")) }
+                if (bwMsg.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(bwMsg, color = C.Mint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                if (bwErr.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(bwErr, color = C.Danger, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
