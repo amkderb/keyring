@@ -36,7 +36,7 @@ import androidx.core.content.FileProvider
 import java.io.File
 
 private fun autofillEnabled(ctx: Context): Boolean = try {
-    val am = ctx.getSystemService(Context.AUTO_FILL_SERVICE) as? AutofillManager
+    val am = ctx.getSystemService(Context.AUTOFILL_SERVICE) as? AutofillManager
     am?.hasEnabledAutofillServices() == true
 } catch (_: Throwable) {
     false

@@ -25,7 +25,7 @@ object AutofillHub {
 
 class KeyringAutofillService : AutofillService() {
 
-    override fun onFillRequest(request: FillRequest, cancellationSignal: CancellationSignal?, callback: FillCallback) {
+    override fun onFillRequest(request: FillRequest, cancellationSignal: CancellationSignal, callback: FillCallback) {
         try {
             val structure = request.fillContexts.lastOrNull()?.structure
             if (structure == null) {
@@ -71,7 +71,8 @@ class KeyringAutofillService : AutofillService() {
             )
             val pres = RemoteViews(packageName, R.layout.autofill_dataset)
             pres.setTextViewText(R.id.autofill_text, "Keyring · tap to pick a login")
-            val response = FillResponse.Builder().setAuthentication(pi.intentSender, pres).build()
+            val ids: Array<AutofillId> = fields.map { it.id }.toTypedArray()
+            val response = FillResponse.Builder().setAuthentication(ids, pi.intentSender, pres).build()
             callback.onSuccess(response)
         } catch (_: Throwable) {
             callback.onSuccess(null)

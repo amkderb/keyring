@@ -36,7 +36,7 @@ private fun showFingerprint(activity: Activity, onOk: () -> Unit, onFail: (Strin
         val prompt = BiometricPrompt.Builder(activity)
             .setTitle("Unlock Keyring")
             .setSubtitle("Touch the fingerprint sensor")
-            .setNegativeButtonText("Use PIN", activity.mainExecutor, DialogInterface.OnClickListener { _, _ -> })
+            .setNegativeButton("Use PIN", activity.mainExecutor, DialogInterface.OnClickListener { _, _ -> })
             .build()
         prompt.authenticate(
             CancellationSignal(),

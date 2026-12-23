@@ -72,7 +72,7 @@ fun hasBiometric(ctx: Context): Boolean {
     if (Build.VERSION.SDK_INT < 28) return false
     return try {
         val fm = ctx.getSystemService(Context.FINGERPRINT_SERVICE) as? FingerprintManager ?: return false
-        fm.isHardwareDetected && fm.hasEnrolledFingerprints
+        fm.isHardwareDetected && fm.hasEnrolledFingerprints()
     } catch (_: Throwable) {
         false
     }
