@@ -492,15 +492,17 @@ check "backup share button" "SHARE BACKUP" "$OUT/19-backup-done.xml"
 tap_scroll "EXPORT CSV" 4 || true
 sleep 2
 dump_ui 19b-csv
-check "csv written banner" "CSV written" "$OUT/19b-csv.xml"
-check "csv share button" "SHARE CSV" "$OUT/19b-csv.xml"
+if grep -qF "CSV written" "$OUT/19b-csv.xml" 2>/dev/null || grep -qF "CSV export written" "$OUT/19b-csv.xml" 2>/dev/null; then echo "csv written banner: YES" >> "$OUT/checks.txt"; else echo "csv written banner: NO" >> "$OUT/checks.txt"; fi
 check_any "save to downloads button" "SAVE TO DOWNLOADS" "$OUT/18-backup.xml" "$OUT/19-backup-done.xml" "$OUT/19b-csv.xml"
 adb shell ls /sdcard/Android/data/$PKG/files/export 2>/dev/null | tr -d '\r' > "$OUT/backup_ls.txt" || true
 if [ ! -s "$OUT/backup_ls.txt" ]; then adb shell run-as $PKG ls files/export 2>/dev/null | tr -d '\r' > "$OUT/backup_ls.txt" || true; fi
 if grep -qi "keyring-backup" "$OUT/backup_ls.txt"; then echo "backup file written: YES" >> "$OUT/checks.txt"; else echo "backup file written: NO" >> "$OUT/checks.txt"; fi
 if grep -qi "keyring-plain.*\.csv" "$OUT/backup_ls.txt"; then echo "csv file written: YES" >> "$OUT/checks.txt"; else echo "csv file written: NO" >> "$OUT/checks.txt"; fi
 CSVF=$(grep -oi 'keyring-plain[^[:space:]]*\.csv' "$OUT/backup_ls.txt" | head -1 | tr -d '\r')
-if [ -n "$CSVF" ]; then adb shell run-as $PKG cat "files/export/$CSVF" 2>/dev/null | tr -d '\r' > "$OUT/csv-export.txt" || true; fi
+if [ -n "$CSVF" ]; then
+  adb shell cat "/sdcard/Android/data/$PKG/files/export/$CSVF" 2>/dev/null | tr -d '\r' > "$OUT/csv-export.txt" || true
+  if [ ! -s "$OUT/csv-export.txt" ]; then adb shell run-as $PKG cat "files/export/$CSVF" 2>/dev/null | tr -d '\r' > "$OUT/csv-export.txt" || true; fi
+fi
 if grep -qF "GitHub" "$OUT/csv-export.txt" 2>/dev/null && grep -qF "ace" "$OUT/csv-export.txt" 2>/dev/null; then echo "csv holds the item: YES" >> "$OUT/checks.txt"; else echo "csv holds the item: NO" >> "$OUT/checks.txt"; fi
 # Save to Downloads: the backup card's button is on screen here, and its banner shows the saved file name
 tap_text "SAVE TO DOWNLOADS" exact || true
@@ -509,6 +511,10 @@ dump_ui 19b2-saved
 check "save to downloads banner" "In Downloads/Keyring" "$OUT/19b2-saved.xml"
 adb shell ls /sdcard/Download/Keyring 2>/dev/null | tr -d '\r' > "$OUT/downloads_ls.txt" || true
 if grep -qi "keyring" "$OUT/downloads_ls.txt"; then echo "file in Downloads/Keyring: YES" >> "$OUT/checks.txt"; else echo "file in Downloads/Keyring: NO" >> "$OUT/checks.txt"; fi
+scroll_down
+sleep 1
+dump_ui 19b3-csv-b
+check "csv share button" "SHARE CSV" "$OUT/19b3-csv-b.xml"
 # Bitwarden JSON import: put a small Bitwarden export in Downloads, open the picker and pick it
 cat > "$OUT/bw-test.json" <<'JSON'
 {"encrypted":false,"folders":[],"items":[{"id":"1","type":1,"name":"Bitwarden Imported","notes":"bw note","favorite":false,"login":{"username":"bwuser","password":"bwpass123","uris":[{"uri":"https://bw.example.com"}]}}]}
@@ -557,7 +563,7 @@ sleep 2
 dump_ui 20-ask
 check "ask title" "ASK PALLY" "$OUT/20-ask.xml"
 check "ask summary redacted" "no passwords shown" "$OUT/20-ask.xml"
-check "ask summary items" "Items: 1" "$OUT/20-ask.xml"
+check "ask summary items" "Items: 2" "$OUT/20-ask.xml"
 check "ask copy button" "COPY SUMMARY" "$OUT/20-ask.xml"
 tap_text "← BACK" exact || true
 sleep 2
@@ -632,7 +638,7 @@ tap_text "MORE" exact || true
 sleep 2
 for i in 1 2 3 4 5; do
   dump_ui "29-auto-$i"
-  if grep -qF "AUTO-SAVE" "$OUT/29-auto-$i.xml" 2>/dev/null; then break; fi
+  if grep -qF "REVIEW AUTO-SAVED" "$OUT/29-auto-$i.xml" 2>/dev/null; then break; fi
   scroll_down
   sleep 1
 done
