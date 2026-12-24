@@ -88,7 +88,7 @@ fun MoreScreen(store: VaultStore, resumeTick: Int, onNav: (Route) -> Unit) {
                     } catch (_: Throwable) {
                     }
                 }
-                SwitchRow("Shuffle PIN pad", "Digits land in a new random order each time the pad opens", store.shufflePad) { store.setShufflePad(it) }
+                SwitchRow("Shuffle PIN pad", "Digits land in a new random order each time the pad opens", store.shufflePad) { store.changeShufflePad(it) }
                 Spacer(Modifier.height(8.dp))
                 if (bioAvail) {
                     SwitchRow("Fingerprint unlock", "Use the sensor instead of your PIN", store.biometricOn) { store.setBiometric(it) }

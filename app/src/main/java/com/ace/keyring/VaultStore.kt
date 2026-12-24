@@ -102,7 +102,7 @@ class VaultStore(ctx: Context) {
         prefs.edit().putBoolean("secure_on", on).apply()
     }
 
-    fun setShufflePad(on: Boolean) {
+    fun changeShufflePad(on: Boolean) {
         shufflePad = on
         prefs.edit().putBoolean("shuffle_pad", on).apply()
     }
