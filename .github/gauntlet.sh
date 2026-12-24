@@ -451,12 +451,22 @@ dump_ui 16d-more-d
 scroll_down
 sleep 1
 dump_ui 16e-more-e
-MORE_XMLS="$OUT/16-more.xml $OUT/16b-more-b.xml $OUT/16c-more-c.xml $OUT/16d-more-d.xml $OUT/16e-more-e.xml"
+scroll_down
+sleep 1
+dump_ui 16f-more-f
+scroll_down
+sleep 1
+dump_ui 16g-more-g
+MORE_XMLS="$OUT/16-more.xml $OUT/16b-more-b.xml $OUT/16c-more-c.xml $OUT/16d-more-d.xml $OUT/16e-more-e.xml $OUT/16f-more-f.xml $OUT/16g-more-g.xml"
 check_any "more autofill status" "Autofill service:" $MORE_XMLS
 check_any "more open autofill" "OPEN AUTOFILL SETTINGS" $MORE_XMLS
 check_any "more autofill guide" "AUTOFILL GUIDE" $MORE_XMLS
 check_any "more ask pally" "ASK PALLY - REDACTED SHARE" $MORE_XMLS
-check_any "more about version" "KEYRING v1.2" $MORE_XMLS
+check_any "more about version" "KEYRING v1.3" $MORE_XMLS
+check_any "more block screenshots switch" "Block screenshots" $MORE_XMLS
+check_any "more shuffle pin pad switch" "Shuffle PIN pad" $MORE_XMLS
+check_any "more autolock 15s" "15 SEC" $MORE_XMLS
+check_any "more trash button" "TRASH (0)" $MORE_XMLS
 
 scroll_top
 sleep 1
@@ -546,6 +556,14 @@ ensure_app
 sleep 1
 dump_ui 19e-bw-imported
 check "bitwarden imported" "Imported 1 logins from Bitwarden JSON" "$OUT/19e-bw-imported.xml"
+for _e in 1 2 3 4 5 6; do
+  dump_ui 19e2-share-import
+  if grep -qF "IMPORT ENCRYPTED SHARE" "$OUT/19e2-share-import.xml" 2>/dev/null; then break; fi
+  scroll_down
+  sleep 1
+done
+check "backup share import button" "IMPORT ENCRYPTED SHARE" "$OUT/19e2-share-import.xml"
+check "backup share text field" "Share text field" "$OUT/19e2-share-import.xml"
 tap_text "← BACK" exact || true
 sleep 2
 ensure_app
@@ -627,7 +645,7 @@ sleep 1
 tap_scroll "DELETE" 3 || true
 sleep 1
 dump_ui 28-delete-confirm
-check "delete confirm" "YES, DELETE" "$OUT/28-delete-confirm.xml"
+check "delete confirm" "MOVE TO TRASH" "$OUT/28-delete-confirm.xml"
 tap_text "CANCEL" exact || true
 sleep 1
 
@@ -636,7 +654,7 @@ tap_text "← BACK" exact || true
 sleep 2
 tap_text "MORE" exact || true
 sleep 2
-for i in 1 2 3 4 5; do
+for i in 1 2 3 4 5 6 7 8; do
   dump_ui "29-auto-$i"
   if grep -qF "REVIEW AUTO-SAVED" "$OUT/29-auto-$i.xml" 2>/dev/null; then break; fi
   scroll_down
@@ -652,11 +670,11 @@ sleep 2
 dump_ui 29b-wifi-on
 tap_scroll "Clipboard passwords" 3 || true
 sleep 1
-tap_scroll "TRY CLIPBOARD DETECT (DEMO)" 4 || true
+tap_scroll "TRY CLIPBOARD DETECT (DEMO)" 6 || true
 sleep 2
 dump_ui 29c-clip-demo
 check "clipboard demo banner" "Auto-saved copied text" "$OUT/29c-clip-demo.xml"
-tap_scroll "REVIEW AUTO-SAVED" 4 || true
+tap_scroll "REVIEW AUTO-SAVED" 6 || true
 sleep 2
 dump_ui 30-autosaved
 check "autosaved title" "AUTO-SAVED ITEMS" "$OUT/30-autosaved.xml"
@@ -674,7 +692,7 @@ tap_text "← BACK" exact || true
 sleep 2
 
 # save prompt: NOT NOW saves nothing
-tap_scroll "TRY SAVE PROMPT (DEMO)" 4 || true
+tap_scroll "TRY SAVE PROMPT (DEMO)" 6 || true
 sleep 2
 dump_ui 31-save-prompt
 check "save prompt title" "SAVE THIS LOGIN FOR DEMO APP?" "$OUT/31-save-prompt.xml"
@@ -693,7 +711,7 @@ if grep -qF "Demo App" "$OUT/31b-vault-no-demo.xml"; then echo "save prompt not-
 # save prompt: SAVE saves it
 tap_text "MORE" exact || true
 sleep 2
-tap_scroll "TRY SAVE PROMPT (DEMO)" 5 || true
+tap_scroll "TRY SAVE PROMPT (DEMO)" 7 || true
 sleep 2
 dump_ui 32-save-prompt-2
 tap_text "SAVE" exact || true
@@ -710,7 +728,7 @@ check "vault auto tag" "AUTO ·" "$OUT/32b-vault-demo.xml"
 # save prompt again: UPDATE offered instead of a duplicate
 tap_text "MORE" exact || true
 sleep 2
-tap_scroll "TRY SAVE PROMPT (DEMO)" 5 || true
+tap_scroll "TRY SAVE PROMPT (DEMO)" 7 || true
 sleep 2
 dump_ui 33-update-prompt
 check "update offered" "ALREADY IN KEYRING" "$OUT/33-update-prompt.xml"
@@ -738,6 +756,28 @@ scroll_down
 sleep 1
 tap_scroll "SAVE ITEM" 5 || true
 sleep 2
+# 1.3: SHARE ENCRYPTED on the detail screen makes a KEYRING-SHARE-1 text block
+scroll_down
+sleep 1
+tap_scroll "SHARE ENCRYPTED" 3 || true
+sleep 1
+dump_ui 33c-share-open
+check "share encrypted opens" "CREATE ENCRYPTED TEXT" "$OUT/33c-share-open.xml"
+tap_text "Share passphrase field" exact || true
+sleep 1
+adb shell input text "sharepw" || true
+sleep 1
+kb_off
+scroll_down
+sleep 1
+tap_scroll "CREATE ENCRYPTED TEXT" 5 || true
+sleep 2
+dump_ui 33d-share-made
+check "share text ready" "ENCRYPTED TEXT READY" "$OUT/33d-share-made.xml"
+if grep -qF "KEYRING-SHARE-1:" "$OUT/33d-share-made.xml"; then echo "share text prefixed: YES" >> "$OUT/checks.txt"; else echo "share text prefixed: NO" >> "$OUT/checks.txt"; fi
+check "share copy button" "COPY TEXT" "$OUT/33d-share-made.xml"
+scroll_top
+sleep 1
 tap_text "← BACK" exact || true
 sleep 2
 tap_text "2FA" exact || true
@@ -747,8 +787,73 @@ shot 34-2fa-live 1
 dump_ui 34-2fa-live
 check "2fa live item" "GitHub" "$OUT/34-2fa-live.xml"
 check "2fa live timer" "changes every 30s" "$OUT/34-2fa-live.xml"
+check "2fa settings label" "6 digits · SHA1 · changes every 30s" "$OUT/34-2fa-live.xml"
 check "2fa live copy" "COPY CODE" "$OUT/34-2fa-live.xml"
 if grep -qE "[0-9]{3} [0-9]{3}" "$OUT/34-2fa-live.xml"; then echo "2fa live code shown: YES" >> "$OUT/checks.txt"; else echo "2fa live code shown: NO" >> "$OUT/checks.txt"; fi
+tap_text "← BACK" exact || true
+sleep 2
+
+# ---------- 8c2. 1.3: trash, restore, delete forever ----------
+tap_text "VAULT" exact || true
+sleep 2
+tap_text "Demo App" exact || true
+sleep 2
+scroll_down
+sleep 1
+tap_scroll "DELETE" 3 || true
+sleep 1
+dump_ui 35-trash-confirm
+check "delete moves to trash confirm" "MOVE TO TRASH" "$OUT/35-trash-confirm.xml"
+tap_text "MOVE TO TRASH" exact || true
+sleep 2
+dump_ui 35a-after-trash
+if grep -qF "Demo App" "$OUT/35a-after-trash.xml"; then echo "trash hides item from vault: NO" >> "$OUT/checks.txt"; else echo "trash hides item from vault: YES" >> "$OUT/checks.txt"; fi
+tap_text "MORE" exact || true
+sleep 2
+scroll_top
+sleep 1
+dump_ui 35b-more-trash
+if grep -qF "TRASH (1)" "$OUT/35b-more-trash.xml"; then echo "trash count 1: YES" >> "$OUT/checks.txt"; else echo "trash count 1: NO" >> "$OUT/checks.txt"; fi
+tap_scroll "TRASH (1)" 3 || true
+sleep 2
+dump_ui 35c-trash-screen
+check "trash screen title" "TRASH" "$OUT/35c-trash-screen.xml"
+check "trash lists item" "Demo App" "$OUT/35c-trash-screen.xml"
+check "trash restore button" "RESTORE" "$OUT/35c-trash-screen.xml"
+check "trash delete forever button" "DELETE FOREVER" "$OUT/35c-trash-screen.xml"
+check "trash empty button" "EMPTY TRASH" "$OUT/35c-trash-screen.xml"
+tap_text "RESTORE" exact || true
+sleep 2
+dump_ui 35d-restored
+check "restore banner" "Restored Demo App" "$OUT/35d-restored.xml"
+tap_text "← BACK" exact || true
+sleep 2
+tap_text "VAULT" exact || true
+sleep 2
+dump_ui 35e-vault-restored
+check "restored item back in vault" "Demo App" "$OUT/35e-vault-restored.xml"
+# trash again, then delete forever
+tap_text "Demo App" exact || true
+sleep 2
+scroll_down
+sleep 1
+tap_scroll "DELETE" 3 || true
+sleep 1
+tap_text "MOVE TO TRASH" exact || true
+sleep 2
+tap_text "MORE" exact || true
+sleep 2
+scroll_top
+sleep 1
+tap_scroll "TRASH (1)" 3 || true
+sleep 2
+dump_ui 35f-trash-again
+check "trash screen second visit" "DELETE FOREVER" "$OUT/35f-trash-again.xml"
+tap_text "DELETE FOREVER" exact || true
+sleep 2
+dump_ui 35g-emptied
+if grep -qF "Demo App" "$OUT/35g-emptied.xml"; then echo "delete forever removes item: NO" >> "$OUT/checks.txt"; else echo "delete forever removes item: YES" >> "$OUT/checks.txt"; fi
+if grep -qF "Trash is empty" "$OUT/35g-emptied.xml"; then echo "trash empty state: YES" >> "$OUT/checks.txt"; else echo "trash empty state: NO" >> "$OUT/checks.txt"; fi
 tap_text "← BACK" exact || true
 sleep 2
 

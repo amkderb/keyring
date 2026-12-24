@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.view.WindowManager
 import android.view.autofill.AutofillManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -59,7 +60,7 @@ fun MoreScreen(store: VaultStore, resumeTick: Int, onNav: (Route) -> Unit) {
     val rev = store.rev
     val afOn = remember(resumeTick, rev) { autofillEnabled(ctx) }
     val bioAvail = remember { hasBiometric(ctx) }
-    val lockOpts = listOf(30 to "30 SEC", 60 to "1 MIN", 120 to "2 MIN", 300 to "5 MIN", 900 to "15 MIN", 0 to "NEVER")
+    val lockOpts = listOf(15 to "15 SEC", 30 to "30 SEC", 60 to "1 MIN", 120 to "2 MIN", 300 to "5 MIN", 900 to "15 MIN", 0 to "NEVER")
 
     Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
         ScreenHeader("MORE")
@@ -76,6 +77,19 @@ fun MoreScreen(store: VaultStore, resumeTick: Int, onNav: (Route) -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                SwitchRow("Block screenshots", "Hide the vault from screenshots and the recent-apps preview", store.secureOn) { on ->
+                    store.setSecure(on)
+                    try {
+                        val w = ctx.findActivity()?.window
+                        if (w != null) {
+                            if (on) w.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+                            else w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                SwitchRow("Shuffle PIN pad", "Digits land in a new random order each time the pad opens", store.shufflePad) { store.setShufflePad(it) }
+                Spacer(Modifier.height(8.dp))
                 if (bioAvail) {
                     SwitchRow("Fingerprint unlock", "Use the sensor instead of your PIN", store.biometricOn) { store.setBiometric(it) }
                 } else {
@@ -89,6 +103,8 @@ fun MoreScreen(store: VaultStore, resumeTick: Int, onNav: (Route) -> Unit) {
                 }
                 Spacer(Modifier.height(8.dp))
                 PGhostButton("2FA CODES", modifier = Modifier.fillMaxWidth(), fg = C.Gold) { onNav(Route.TwoFa) }
+                Spacer(Modifier.height(8.dp))
+                PGhostButton("TRASH (${store.trashItems().size})", modifier = Modifier.fillMaxWidth(), fg = C.Danger) { onNav(Route.Trash) }
             }
             Spacer(Modifier.height(14.dp))
             SectionTitle("BACKUP & TRANSFER")
@@ -194,7 +210,7 @@ fun AutofillGuideScreen(onBack: () -> Unit) {
 @Composable
 fun AutoSavedScreen(store: VaultStore, onBack: () -> Unit) {
     val rev = store.rev
-    val list = store.items.filter { it.autoSaved }
+    val list = store.items.filter { it.autoSaved && it.deletedAt == 0L }
     Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
         ScreenHeader("AUTO-SAVED", onBack = onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
@@ -243,6 +259,10 @@ fun BackupScreen(store: VaultStore, onBack: () -> Unit) {
     var savedTo by remember { mutableStateOf("") }
     var bwMsg by remember { mutableStateOf("") }
     var bwErr by remember { mutableStateOf("") }
+    var shareIn by remember { mutableStateOf("") }
+    var sharePw2 by remember { mutableStateOf("") }
+    var shareMsg by remember { mutableStateOf("") }
+    var shareErr by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
@@ -421,6 +441,34 @@ fun BackupScreen(store: VaultStore, onBack: () -> Unit) {
                     Spacer(Modifier.height(4.dp))
                     Text(bwErr, color = C.Danger, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
+                Spacer(Modifier.height(12.dp))
+                Text("Encrypted item text", color = C.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("Paste a KEYRING-SHARE text (made with SHARE ENCRYPTED on any item) and type its passphrase. That one item is added here; nothing already in this vault is touched.", color = C.Muted, fontSize = 11.sp)
+                Spacer(Modifier.height(6.dp))
+                KField(shareIn, { shareIn = it; shareErr = ""; shareMsg = "" }, "Paste KEYRING-SHARE text", "Share text field", multiline = true)
+                Spacer(Modifier.height(6.dp))
+                KField(sharePw2, { sharePw2 = it; shareErr = ""; shareMsg = "" }, "Share passphrase", "Share passphrase field", secret = true)
+                Spacer(Modifier.height(8.dp))
+                PButton("IMPORT ENCRYPTED SHARE", modifier = Modifier.fillMaxWidth()) {
+                    val n = store.importShareText(shareIn, sharePw2)
+                    if (n > 0) {
+                        shareMsg = "Imported shared item"
+                        shareErr = ""
+                        shareIn = ""
+                        sharePw2 = ""
+                    } else {
+                        shareErr = "Wrong passphrase or not a Keyring share text"
+                        shareMsg = ""
+                    }
+                }
+                if (shareMsg.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(shareMsg, color = C.Mint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                if (shareErr.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(shareErr, color = C.Danger, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }
@@ -579,6 +627,7 @@ fun ChangePinScreen(store: VaultStore, onBack: () -> Unit) {
         sub = sub,
         pin = curPin,
         error = error,
+        shuffle = store.shufflePad,
         onDigit = { d ->
             when (stage) {
                 "old" -> if (oldPin.length < 6) oldPin += d

@@ -37,6 +37,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -236,18 +237,33 @@ private fun PinKey(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-fun PinPad(onDigit: (Char) -> Unit, onBack: () -> Unit, disabled: Boolean = false) {
+fun PinPad(onDigit: (Char) -> Unit, onBack: () -> Unit, disabled: Boolean = false, shuffle: Boolean = false) {
+    // Shuffle puts the ten digits in a fresh random order each time the pad appears,
+    // so anyone watching over your shoulder cannot learn the positions.
+    val order = remember(shuffle) {
+        val d = "0123456789".toMutableList()
+        if (shuffle) {
+            val rnd = java.util.Random()
+            for (i in d.indices.reversed()) {
+                val j = rnd.nextInt(i + 1)
+                val t = d[i]; d[i] = d[j]; d[j] = t
+            }
+        }
+        d
+    }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        for (r in listOf("123", "456", "789")) {
+        for (row in 0..2) {
             Row(horizontalArrangement = Arrangement.Center) {
-                for (ch in r) {
+                for (col in 0..2) {
+                    val ch = order[row * 3 + col]
                     PinKey(ch.toString()) { if (!disabled) onDigit(ch) }
                 }
             }
         }
         Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.padding(6.dp).width(78.dp).height(62.dp))
-            PinKey("0") { if (!disabled) onDigit('0') }
+            val last = order[9]
+            PinKey(last.toString()) { if (!disabled) onDigit(last) }
             Box(
                 Modifier.padding(6.dp).width(78.dp).height(62.dp).clip(RoundedCornerShape(16.dp))
                     .background(C.Card2).border(1.dp, C.Border, RoundedCornerShape(16.dp))

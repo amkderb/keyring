@@ -62,6 +62,8 @@ class VaultStore(ctx: Context) {
     var autoWifi by mutableStateOf(prefs.getBoolean("auto_wifi", false))
     var autoClipboard by mutableStateOf(prefs.getBoolean("auto_clip", false))
     var autoLogins by mutableStateOf(prefs.getBoolean("auto_logins", false))
+    var secureOn by mutableStateOf(prefs.getBoolean("secure_on", true))
+    var shufflePad by mutableStateOf(prefs.getBoolean("shuffle_pad", false))
 
     private var vaultKey: ByteArray? = null
     private var rootCache: JSONObject? = null
@@ -93,6 +95,16 @@ class VaultStore(ctx: Context) {
     fun setAutoLoginsEnabled(on: Boolean) {
         autoLogins = on
         prefs.edit().putBoolean("auto_logins", on).apply()
+    }
+
+    fun setSecure(on: Boolean) {
+        secureOn = on
+        prefs.edit().putBoolean("secure_on", on).apply()
+    }
+
+    fun setShufflePad(on: Boolean) {
+        shufflePad = on
+        prefs.edit().putBoolean("shuffle_pad", on).apply()
     }
 
     // ---------- lockout ----------
@@ -301,6 +313,13 @@ class VaultStore(ctx: Context) {
         rawBodies = c.root?.optJSONObject("bodies") ?: JSONObject()
         unlocked = true
         clearFailures()
+        // Anything left in Trash for 30 days is cleared for good on the next unlock.
+        val cutoff = System.currentTimeMillis() - TRASH_KEEP_DAYS * 24L * 3600L * 1000L
+        val kept = items.filter { it.deletedAt == 0L || it.deletedAt > cutoff }
+        if (kept.size != items.size) {
+            items = kept
+            save()
+        }
         rev += 1
     }
 
@@ -546,16 +565,45 @@ class VaultStore(ctx: Context) {
         save()
     }
 
+    fun liveItems(): List<VItem> = items.filter { it.deletedAt == 0L }
+    fun trashItems(): List<VItem> = items.filter { it.deletedAt > 0L }
+
+    // Delete moves the item into Trash; nothing is lost until it is deleted forever or 30 days pass.
     fun deleteItem(id: String) {
+        val cur = items.firstOrNull { it.id == id } ?: return
+        if (cur.deletedAt > 0L) return
+        items = items.map { if (it.id == id) it.copy(deletedAt = System.currentTimeMillis()) else it }
+        lastMsg = "Moved to Trash"
+        save()
+    }
+
+    fun restoreFromTrash(id: String) {
+        val cur = items.firstOrNull { it.id == id } ?: return
+        if (cur.deletedAt == 0L) return
+        items = items.map { if (it.id == id) it.copy(deletedAt = 0L) else it }
+        lastMsg = "Restored ${cur.displayTitle()}"
+        save()
+    }
+
+    fun deleteForever(id: String) {
         loaded.remove(id)
         items = items.filter { it.id != id }
+        lastMsg = "Deleted forever"
+        save()
+    }
+
+    fun emptyTrash() {
+        val gone = items.filter { it.deletedAt > 0L }
+        for (it in gone) loaded.remove(it.id)
+        items = items.filter { it.deletedAt == 0L }
+        lastMsg = "Trash emptied"
         save()
     }
 
     // Copy an item: same fields and tags, a " (copy)" title and its own id, no history.
     fun duplicateItem(id: String): String? {
         loadAllNow()
-        val old = items.firstOrNull { it.id == id } ?: return null
+        val old = items.firstOrNull { it.id == id && it.deletedAt == 0L } ?: return null
         val now = System.currentTimeMillis()
         val copy = old.copy(
             id = UUID.randomUUID().toString(),
@@ -570,7 +618,7 @@ class VaultStore(ctx: Context) {
         return copy.id
     }
 
-    fun itemsWithTwoFactor(): List<VItem> = items.filter { it.value("totp").isNotBlank() }
+    fun itemsWithTwoFactor(): List<VItem> = items.filter { it.deletedAt == 0L && it.value("totp").isNotBlank() }
 
     fun undoAutoItem(id: String) {
         val it = items.firstOrNull { it.id == id } ?: return
@@ -578,7 +626,7 @@ class VaultStore(ctx: Context) {
             val cur = prefs.getStringSet("wifi_skip", emptySet()) ?: emptySet()
             prefs.edit().putStringSet("wifi_skip", cur + it.title).apply()
         }
-        deleteItem(id)
+        deleteForever(id)
     }
 
     fun toggleFav(id: String) {
@@ -600,7 +648,7 @@ class VaultStore(ctx: Context) {
 
     // ---------- health ----------
     fun health(): HealthInfo {
-        val withPw = items.filter { it.password().isNotEmpty() }
+        val withPw = items.filter { it.deletedAt == 0L && it.password().isNotEmpty() }
         val weak = withPw.filter { PassUtil.strength(it.password()).bits < 40.0 }
         val byPw = withPw.groupBy { it.password() }
         val reused = withPw.filter { (byPw[it.password()]?.size ?: 0) > 1 }
@@ -795,7 +843,7 @@ class VaultStore(ctx: Context) {
         val dom = domain?.lowercase()?.removePrefix("www.")?.substringBefore("/") ?: ""
         val domBase = dom.substringBefore(".")
         return items.firstOrNull {
-            it.type == ItemType.LOGIN && it.username().equals(u, ignoreCase = true) &&
+            it.deletedAt == 0L && it.type == ItemType.LOGIN && it.username().equals(u, ignoreCase = true) &&
                 ((dom.isNotEmpty() && (it.value("url").lowercase().contains(dom) || (domBase.length >= 3 && it.title.lowercase().contains(domBase)))) ||
                     (label.isNotEmpty() && (it.title.lowercase() == label || it.title.lowercase().contains(label))))
         }
@@ -839,6 +887,57 @@ class VaultStore(ctx: Context) {
         return item
     }
 
+    // ---------- encrypted single-item share ----------
+    // One item sealed into a text block: PBKDF2(passphrase) + AES-256-GCM. The passphrase is never
+    // inside the text, so it has to be sent another way (or said out loud).
+    fun exportShareText(item: VItem, passphrase: String): String? {
+        return try {
+            val salt = Crypto.randomBytes(16)
+            val key = Crypto.deriveKey(passphrase, salt, 100_000)
+            val payload = JSONObject().put("v", 1).put("item", item.toJson()).toString()
+            val blob = Crypto.encrypt(key, payload.toByteArray())
+            val o = JSONObject().put("s", B64.enc(salt)).put("i", B64.enc(blob.iv)).put("c", B64.enc(blob.ct))
+            SHARE_PREFIX + B64.enc(o.toString().toByteArray())
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun importShareText(text: String, passphrase: String): Int {
+        return try {
+            val t = text.trim()
+            if (!t.startsWith(SHARE_PREFIX)) return 0
+            val raw = String(B64.dec(t.removePrefix(SHARE_PREFIX).trim()))
+            val o = JSONObject(raw)
+            val salt = B64.dec(o.getString("s"))
+            val key = Crypto.deriveKey(passphrase, salt, 100_000)
+            val blob = Crypto.Blob(B64.dec(o.getString("i")), B64.dec(o.getString("c")))
+            val plain = Crypto.decrypt(key, blob)
+            val src = JSONObject(String(plain)).optJSONObject("item") ?: return 0
+            val item = VItem.fromJson(src)
+            val now = System.currentTimeMillis()
+            val copy = item.copy(
+                id = UUID.randomUUID().toString(), createdAt = now, updatedAt = now,
+                history = emptyList(), deletedAt = 0L, autoSaved = false
+            )
+            addItem(copy)
+            lastMsg = "Imported shared item: ${copy.displayTitle()}"
+            1
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    // ---------- HOTP counters (for otpauth://hotp/ keys) ----------
+    fun hotpCounter(id: String, start: Long): Long = prefs.getLong("hotp_$id", start)
+
+    fun bumpHotpCounter(id: String, start: Long): Long {
+        val next = prefs.getLong("hotp_$id", start) + 1
+        prefs.edit().putLong("hotp_$id", next).apply()
+        rev += 1
+        return next
+    }
+
     // ---------- backup ----------
     // Plain, unencrypted CSV of every item (wallets, spreadsheets, another manager).
     // Written into the app's export folder; the screen warns before sharing it.
@@ -847,7 +946,7 @@ class VaultStore(ctx: Context) {
         return try {
             val sb = StringBuilder()
             sb.append("name,type,username,password,url,notes,tags\n")
-            for (it in items) {
+            for (it in items.filter { it.deletedAt == 0L }) {
                 val row = listOf(
                     it.displayTitle(), it.type.label, it.username(), it.password(),
                     it.value("url").ifEmpty { it.value("website") }, it.value("notes"),
@@ -1109,11 +1208,12 @@ class VaultStore(ctx: Context) {
     // ---------- redacted share ----------
     fun redactedSummary(): String {
         loadAllNow()
+        val live = items.filter { it.deletedAt == 0L }
         val sb = StringBuilder()
         sb.appendLine("Keyring vault summary (redacted, no passwords shown)")
-        sb.appendLine("Items: ${items.size}")
+        sb.appendLine("Items: ${live.size}")
         for (t in ItemType.values()) {
-            val list = items.filter { it.type == t }
+            val list = live.filter { it.type == t }
             if (list.isNotEmpty()) {
                 val names = list.take(8).joinToString(", ") { it.displayTitle() }
                 sb.appendLine("- ${t.label} (${list.size}): $names${if (list.size > 8) ", …" else ""}")
@@ -1127,5 +1227,7 @@ class VaultStore(ctx: Context) {
 
     companion object {
         const val TAG = "KeyringTiming"
+        const val SHARE_PREFIX = "KEYRING-SHARE-1:"
+        const val TRASH_KEEP_DAYS = 30
     }
 }

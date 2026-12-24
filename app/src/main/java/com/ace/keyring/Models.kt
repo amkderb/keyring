@@ -137,7 +137,8 @@ data class VItem(
     val updatedAt: Long = 0L,
     val history: List<HistoryEntry> = emptyList(),
     val autoSaved: Boolean = false,
-    val preview: String = ""
+    val preview: String = "",
+    val deletedAt: Long = 0L
 ) {
     fun value(key: String): String = fields.firstOrNull { it.key == key }?.value ?: ""
     fun username(): String = value("username").ifEmpty { value("email") }.ifEmpty { preview }
@@ -156,7 +157,7 @@ data class VItem(
             .put("id", id).put("type", type.name).put("title", title).put("fields", fa)
             .put("tags", ta).put("favorite", favorite)
             .put("createdAt", createdAt).put("updatedAt", updatedAt).put("history", ha)
-            .put("auto", autoSaved)
+            .put("auto", autoSaved).put("deletedAt", deletedAt)
     }
 
     // Small unencrypted-looking-but-encrypted index entry: enough for the vault list without opening item bodies.
@@ -166,7 +167,7 @@ data class VItem(
         return JSONObject()
             .put("id", id).put("type", type.name).put("title", title).put("tags", ta)
             .put("favorite", favorite).put("createdAt", createdAt).put("updatedAt", updatedAt)
-            .put("auto", autoSaved).put("sub", previewText())
+            .put("auto", autoSaved).put("sub", previewText()).put("deleted", deletedAt)
     }
 
     companion object {
@@ -212,7 +213,8 @@ data class VItem(
                 createdAt = o.optLong("createdAt", 0L),
                 updatedAt = o.optLong("updatedAt", 0L),
                 history = hist,
-                autoSaved = o.optBoolean("auto", false)
+                autoSaved = o.optBoolean("auto", false),
+                deletedAt = o.optLong("deletedAt", 0L)
             )
         }
 
@@ -232,7 +234,8 @@ data class VItem(
                 updatedAt = o.optLong("updatedAt", 0L),
                 history = emptyList(),
                 autoSaved = o.optBoolean("auto", false),
-                preview = o.optString("sub")
+                preview = o.optString("sub"),
+                deletedAt = o.optLong("deleted", 0L)
             )
         }
     }

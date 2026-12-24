@@ -11,6 +11,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.core.content.ContextCompat
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +51,7 @@ sealed interface Route {
     data object Recovery : Route
     data object AutoSaved : Route
     data object TwoFa : Route
+    data object Trash : Route
 }
 
 class MainActivity : ComponentActivity() {
@@ -67,13 +70,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         vault = Keyring.store(applicationContext)
+        applySecure()
         setContent { KeyringRoot(vault, resumeTick) }
+    }
+
+    // Screenshot blocking follows the BLOCK SCREENSHOTS switch in More (on by default).
+    private fun applySecure() {
+        if (vault.secureOn) {
+            window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        if (::vault.isInitialized) applySecure()
         resumeTick += 1
     }
 
@@ -162,16 +175,18 @@ fun VaultShell(store: VaultStore, resumeTick: Int) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (current == null) {
-                    when (tab) {
-                        0 -> VaultHome(
-                            store,
-                            onOpen = { push(Route.Detail(it)) },
-                            onAdd = { push(Route.AddPick) },
-                            onTwoFa = { push(Route.TwoFa) }
-                        )
-                        1 -> HealthScreen(store, onOpen = { push(Route.Detail(it)) })
-                        2 -> GeneratorScreen(store)
-                        else -> MoreScreen(store, resumeTick) { push(it) }
+                    Crossfade(targetState = tab, animationSpec = tween(180), label = "tabs") { t ->
+                        when (t) {
+                            0 -> VaultHome(
+                                store,
+                                onOpen = { push(Route.Detail(it)) },
+                                onAdd = { push(Route.AddPick) },
+                                onTwoFa = { push(Route.TwoFa) }
+                            )
+                            1 -> HealthScreen(store, onOpen = { push(Route.Detail(it)) })
+                            2 -> GeneratorScreen(store)
+                            else -> MoreScreen(store, resumeTick) { push(it) }
+                        }
                     }
                 } else {
                     when (current) {
@@ -202,6 +217,7 @@ fun VaultShell(store: VaultStore, resumeTick: Int) {
                             onOpen = { id -> stack = stack.dropLast(1) + Route.Detail(id) },
                             onAdd = { stack = stack.dropLast(1) + Route.Edit(ItemType.LOGIN, null) }
                         )
+                        is Route.Trash -> TrashScreen(store, onBack = { pop() })
                     }
                 }
             }

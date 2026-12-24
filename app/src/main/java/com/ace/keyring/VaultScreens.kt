@@ -1,5 +1,6 @@
 package com.ace.keyring
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,8 +47,9 @@ fun VaultHome(store: VaultStore, onOpen: (String) -> Unit, onAdd: () -> Unit, on
     var sort by remember { mutableStateOf("A-Z") }
     var tag by remember { mutableStateOf("") }
     val q = query.trim().lowercase()
-    val allTags = remember(rev) { store.items.flatMap { it.tags }.distinct().sorted().take(12) }
-    val filtered = store.items.filter { it ->
+    val live = store.items.filter { it.deletedAt == 0L }
+    val allTags = remember(rev) { live.flatMap { it.tags }.distinct().sorted().take(12) }
+    val filtered = live.filter { it ->
         val okQ = q.isEmpty() || it.displayTitle().lowercase().contains(q) ||
             it.preview.lowercase().contains(q) ||
             it.fields.any { f -> f.value.lowercase().contains(q) } ||
@@ -74,7 +77,7 @@ fun VaultHome(store: VaultStore, onOpen: (String) -> Unit, onAdd: () -> Unit, on
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text("KEYRING", color = C.Gold, fontFamily = C.Serif, fontWeight = FontWeight.Bold, fontSize = 26.sp, letterSpacing = 1.5.sp)
-                    Text("${store.items.size} items · ${store.items.count { it.favorite }} favourites", color = C.Muted, fontSize = 11.sp)
+                    Text("${live.size} items · ${live.count { it.favorite }} favourites", color = C.Muted, fontSize = 11.sp)
                 }
                 SmallBtn("LOCK", C.Gold) { store.lock() }
             }
@@ -110,7 +113,7 @@ fun VaultHome(store: VaultStore, onOpen: (String) -> Unit, onAdd: () -> Unit, on
             SectionTitle("YOUR VAULT", "${sorted.size} shown")
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
-            if (store.items.isEmpty()) {
+            if (live.isEmpty()) {
                 KCard {
                     Text("Your vault is empty", color = C.Text, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Spacer(Modifier.height(4.dp))
@@ -212,6 +215,11 @@ fun DetailScreen(store: VaultStore, id: String, onBack: () -> Unit, onEdit: () -
     }
     var revealed by remember(id) { mutableStateOf(setOf<String>()) }
     var confirmDelete by remember(id) { mutableStateOf(false) }
+    var shareOpen by remember(id) { mutableStateOf(false) }
+    var sharePw by remember(id) { mutableStateOf("") }
+    var shareText by remember(id) { mutableStateOf("") }
+    var shareErr by remember(id) { mutableStateOf("") }
+    val ctx = LocalContext.current
 
     Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
         ScreenHeader(
@@ -262,14 +270,69 @@ fun DetailScreen(store: VaultStore, id: String, onBack: () -> Unit, onEdit: () -
                 if (newId != null) onBack()
             }
             Spacer(Modifier.height(8.dp))
+            PGhostButton("SHARE ENCRYPTED", modifier = Modifier.fillMaxWidth(), fg = C.Cyan) { shareOpen = !shareOpen }
+            if (shareOpen) {
+                Spacer(Modifier.height(8.dp))
+                KCard(accent = C.Cyan.copy(alpha = 0.45f)) {
+                    SectionTitle("SHARE ENCRYPTED", "AES-256-GCM")
+                    Text("Locks this one item into a scrambled text block with a passphrase you choose. Send the text and tell the other person the passphrase separately. Only this item is shared; the rest of your vault stays private.", color = C.Muted, fontSize = 11.sp)
+                    Spacer(Modifier.height(8.dp))
+                    KField(sharePw, { sharePw = it; shareErr = "" }, "Share passphrase (min 4)", "Share passphrase field", secret = true)
+                    if (shareErr.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(shareErr, color = C.Danger, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    PButton("CREATE ENCRYPTED TEXT", modifier = Modifier.fillMaxWidth()) {
+                        if (sharePw.length < 4) {
+                            shareErr = "Use at least 4 characters"
+                        } else {
+                            val t = store.exportShareText(item, sharePw)
+                            if (t == null) shareErr = "Couldn't create the share text" else { shareText = t; shareErr = "" }
+                        }
+                    }
+                    if (shareText.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("ENCRYPTED TEXT READY", color = C.Mint, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            shareText, color = C.Text, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+                            maxLines = 4, overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth()) {
+                            PButton("COPY TEXT", modifier = Modifier.weight(1f)) {
+                                store.copyText(shareText, "Encrypted text copied", clearAfter = false)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            PGhostButton("SHARE TEXT", fg = C.Gold) {
+                                try {
+                                    val i = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, shareText)
+                                    }
+                                    ctx.startActivity(Intent.createChooser(i, "Share encrypted item"))
+                                } catch (_: Throwable) {
+                                    store.lastMsg = "Couldn't share"
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text("The passphrase is not inside this text. Anyone who gets both the text and the passphrase can open the item.", color = C.Dim, fontSize = 10.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             if (!confirmDelete) {
                 PGhostButton("DELETE", modifier = Modifier.fillMaxWidth(), fg = C.Danger) { confirmDelete = true }
             } else {
                 KCard(accent = C.Danger) {
-                    Text("Delete \"${item.displayTitle()}\"? This cannot be undone.", color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("Move \"${item.displayTitle()}\" to Trash?", color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text("It stays in Trash for 30 days so you can restore it. Delete it forever from MORE -> TRASH.", color = C.Muted, fontSize = 11.sp)
                     Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth()) {
-                        PButton("YES, DELETE", modifier = Modifier.weight(1f), bg = C.Danger, fg = C.Text) {
+                        PButton("MOVE TO TRASH", modifier = Modifier.weight(1f), bg = C.Danger, fg = C.Text) {
                             store.deleteItem(item.id)
                             onBack()
                         }
@@ -326,6 +389,65 @@ fun HistoryScreen(store: VaultStore, id: String, onBack: () -> Unit) {
                 }
             }
         }
+        }
+    }
+}
+
+
+@Composable
+fun TrashScreen(store: VaultStore, onBack: () -> Unit) {
+    val rev = store.rev
+    val list = store.items.filter { it.deletedAt > 0L }
+    var confirmEmpty by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
+        ScreenHeader("TRASH", onBack = onBack)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            if (list.isEmpty()) {
+                KCard {
+                    Text("Trash is empty", color = C.Text, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Items you delete land here first. They stay until you restore them or delete them forever, and anything left here for 30 days is cleared automatically.", color = C.Muted, fontSize = 12.sp)
+                }
+            } else {
+                SectionTitle("IN TRASH", "${list.size}")
+                Text("Trashed items are hidden from your vault, health check and 2FA codes. Restore one to put it back; anything left for 30 days is cleared automatically.", color = C.Muted, fontSize = 11.sp)
+                Spacer(Modifier.height(8.dp))
+                for (it in list) {
+                    KCard(accent = C.Danger.copy(alpha = 0.4f)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            TypeBadge(it.type, 34)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(it.displayTitle(), color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Deleted ${fmtTime(it.deletedAt)} · ${it.type.label}", color = C.Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth()) {
+                            PGhostButton("RESTORE", modifier = Modifier.weight(1f), fg = C.Mint) { store.restoreFromTrash(it.id) }
+                            Spacer(Modifier.width(8.dp))
+                            PGhostButton("DELETE FOREVER", modifier = Modifier.weight(1f), fg = C.Danger) { store.deleteForever(it.id) }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (!confirmEmpty) {
+                    PGhostButton("EMPTY TRASH", modifier = Modifier.fillMaxWidth(), fg = C.Danger) { confirmEmpty = true }
+                } else {
+                    KCard(accent = C.Danger) {
+                        Text("Delete all ${list.size} items in Trash forever? This cannot be undone.", color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth()) {
+                            PButton("YES, EMPTY TRASH", modifier = Modifier.weight(1f), bg = C.Danger, fg = C.Text) {
+                                store.emptyTrash()
+                                confirmEmpty = false
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            PGhostButton("CANCEL", modifier = Modifier.weight(1f)) { confirmEmpty = false }
+                        }
+                    }
+                }
+            }
         }
     }
 }

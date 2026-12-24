@@ -184,7 +184,8 @@ fun LockScreen(store: VaultStore) {
                 PinPad(
                     onDigit = { if (pin.length < 6 && !busy) { pin += it; error = "" } },
                     onBack = { if (!busy) pin = pin.dropLast(1) },
-                    disabled = lockedOut || busy
+                    disabled = lockedOut || busy,
+                    shuffle = store.shufflePad
                 )
                 Spacer(Modifier.height(10.dp))
                 if (store.biometricOn && bioAvail) {
@@ -253,6 +254,7 @@ fun LockScreen(store: VaultStore) {
             sub = "Pick a new 6-digit PIN for your vault",
             pin = newPin1,
             error = error,
+            shuffle = store.shufflePad,
             onDigit = { if (newPin1.length < 6) newPin1 += it },
             onBackspace = { newPin1 = newPin1.dropLast(1) },
             onBack = { mode = "recover"; error = "" }
@@ -262,6 +264,7 @@ fun LockScreen(store: VaultStore) {
             sub = "Type the same 6 digits again",
             pin = newPin2,
             error = error,
+            shuffle = store.shufflePad,
             onDigit = { if (newPin2.length < 6) newPin2 += it },
             onBackspace = { newPin2 = newPin2.dropLast(1) },
             onBack = { newPin1 = ""; newPin2 = ""; error = ""; mode = "recoverPin1" }

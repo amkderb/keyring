@@ -44,6 +44,7 @@ fun PinEntry(
     pin: String,
     error: String,
     disabled: Boolean = false,
+    shuffle: Boolean = false,
     onDigit: (Char) -> Unit,
     onBackspace: () -> Unit,
     onBack: (() -> Unit)? = null
@@ -70,7 +71,7 @@ fun PinEntry(
             Text(error, color = C.Danger, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
         }
-        PinPad(onDigit = onDigit, onBack = onBackspace, disabled = disabled)
+        PinPad(onDigit = onDigit, onBack = onBackspace, disabled = disabled, shuffle = shuffle)
     }
 }
 
