@@ -182,6 +182,17 @@ tap_scroll() {
   return 1
 }
 
+ensure_app() {
+  # If a system picker (DocumentsUI) or another app is in front, press BACK until Keyring is back on top.
+  for _k in 1 2 3; do
+    dump_ui last
+    if grep -qF "package=\"$PKG\"" "$OUT/last.xml" 2>/dev/null; then return 0; fi
+    adb shell input keyevent 4 || true
+    sleep 2
+  done
+  return 0
+}
+
 type_pin() {
   local digits="$1"
   dump_ui pinpad
@@ -484,15 +495,59 @@ dump_ui 19b-csv
 check "csv written banner" "CSV written" "$OUT/19b-csv.xml"
 check "csv share button" "SHARE CSV" "$OUT/19b-csv.xml"
 check_any "save to downloads button" "SAVE TO DOWNLOADS" "$OUT/18-backup.xml" "$OUT/19-backup-done.xml" "$OUT/19b-csv.xml"
-tap_scroll "CHOOSE BITWARDEN JSON" 3 || true
-sleep 1
-dump_ui 19c-bitwarden
-check "bitwarden row" "CHOOSE BITWARDEN JSON" "$OUT/19c-bitwarden.xml"
 adb shell ls /sdcard/Android/data/$PKG/files/export 2>/dev/null | tr -d '\r' > "$OUT/backup_ls.txt" || true
 if [ ! -s "$OUT/backup_ls.txt" ]; then adb shell run-as $PKG ls files/export 2>/dev/null | tr -d '\r' > "$OUT/backup_ls.txt" || true; fi
 if grep -qi "keyring-backup" "$OUT/backup_ls.txt"; then echo "backup file written: YES" >> "$OUT/checks.txt"; else echo "backup file written: NO" >> "$OUT/checks.txt"; fi
 if grep -qi "keyring-plain.*\.csv" "$OUT/backup_ls.txt"; then echo "csv file written: YES" >> "$OUT/checks.txt"; else echo "csv file written: NO" >> "$OUT/checks.txt"; fi
+CSVF=$(grep -oi 'keyring-plain[^[:space:]]*\.csv' "$OUT/backup_ls.txt" | head -1 | tr -d '\r')
+if [ -n "$CSVF" ]; then adb shell run-as $PKG cat "files/export/$CSVF" 2>/dev/null | tr -d '\r' > "$OUT/csv-export.txt" || true; fi
+if grep -qF "GitHub" "$OUT/csv-export.txt" 2>/dev/null && grep -qF "ace" "$OUT/csv-export.txt" 2>/dev/null; then echo "csv holds the item: YES" >> "$OUT/checks.txt"; else echo "csv holds the item: NO" >> "$OUT/checks.txt"; fi
+# Save to Downloads: the backup card's button is on screen here, and its banner shows the saved file name
+tap_text "SAVE TO DOWNLOADS" exact || true
+sleep 2
+dump_ui 19b2-saved
+check "save to downloads banner" "In Downloads/Keyring" "$OUT/19b2-saved.xml"
+adb shell ls /sdcard/Download/Keyring 2>/dev/null | tr -d '\r' > "$OUT/downloads_ls.txt" || true
+if grep -qi "keyring" "$OUT/downloads_ls.txt"; then echo "file in Downloads/Keyring: YES" >> "$OUT/checks.txt"; else echo "file in Downloads/Keyring: NO" >> "$OUT/checks.txt"; fi
+# Bitwarden JSON import: put a small Bitwarden export in Downloads, open the picker and pick it
+cat > "$OUT/bw-test.json" <<'JSON'
+{"encrypted":false,"folders":[],"items":[{"id":"1","type":1,"name":"Bitwarden Imported","notes":"bw note","favorite":false,"login":{"username":"bwuser","password":"bwpass123","uris":[{"uri":"https://bw.example.com"}]}}]}
+JSON
+adb shell mkdir -p /sdcard/Download >/dev/null 2>&1 || true
+adb push "$OUT/bw-test.json" /sdcard/Download/bw-test.json >/dev/null 2>&1 || true
+adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/bw-test.json >/dev/null 2>&1 || true
+sleep 1
+for _b in 1 2 3; do
+  dump_ui 19c-bitwarden
+  if grep -qF "CHOOSE BITWARDEN JSON" "$OUT/19c-bitwarden.xml" 2>/dev/null; then break; fi
+  scroll_down
+  sleep 1
+done
+check "bitwarden row" "CHOOSE BITWARDEN JSON" "$OUT/19c-bitwarden.xml"
+tap_text "CHOOSE BITWARDEN JSON" exact || true
+sleep 2
+dump_ui 19d-picker
+if grep -qF "com.google.android.documentsui" "$OUT/19d-picker.xml" 2>/dev/null; then echo "bitwarden picker opens: YES" >> "$OUT/checks.txt"; else echo "bitwarden picker opens: NO" >> "$OUT/checks.txt"; fi
+tap_text "Show roots" exact || true
+sleep 2
+dump_ui 19d-roots
+tap_text "Downloads" any || true
+sleep 2
+dump_ui 19d-downloads
+tap_scroll "bw-test.json" 3 || true
+sleep 3
+ensure_app
+sleep 1
+dump_ui 19e-bw-imported
+check "bitwarden imported" "Imported 1 logins from Bitwarden JSON" "$OUT/19e-bw-imported.xml"
 tap_text "← BACK" exact || true
+sleep 2
+ensure_app
+tap_text "VAULT" exact || true
+sleep 2
+dump_ui 19f-vault-bw
+check "bitwarden item in vault" "Bitwarden Imported" "$OUT/19f-vault-bw.xml"
+tap_text "MORE" exact || true
 sleep 2
 
 scroll_top
@@ -690,6 +745,23 @@ check "2fa live copy" "COPY CODE" "$OUT/34-2fa-live.xml"
 if grep -qE "[0-9]{3} [0-9]{3}" "$OUT/34-2fa-live.xml"; then echo "2fa live code shown: YES" >> "$OUT/checks.txt"; else echo "2fa live code shown: NO" >> "$OUT/checks.txt"; fi
 tap_text "← BACK" exact || true
 sleep 2
+
+# ---------- 8d. 1.2: the vault locks the moment the screen turns off ----------
+adb shell input keyevent 26 || true
+sleep 2
+adb shell input keyevent 26 || true
+sleep 2
+adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
+sleep 2
+shot 34b-screen-off 1
+dump_ui 34b-screen-off
+if grep -qF "ENTER YOUR PIN" "$OUT/34b-screen-off.xml" 2>/dev/null; then echo "screen-off lock: YES" >> "$OUT/checks.txt"; else echo "screen-off lock: NO" >> "$OUT/checks.txt"; fi
+if grep -qF "ENTER YOUR PIN" "$OUT/34b-screen-off.xml" 2>/dev/null; then
+  type_pin "123456"
+  sleep 3
+  dump_ui 34c-screen-off-unlocked
+  check "unlocks again after screen off" "GitHub" "$OUT/34c-screen-off-unlocked.xml"
+fi
 
 # ---------- 9. on-device storage and autofill checks ----------
 adb shell run-as $PKG ls files 2>/dev/null | tr -d '\r' > "$OUT/vault_ls.txt" || true
