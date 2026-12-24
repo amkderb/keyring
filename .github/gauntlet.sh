@@ -775,7 +775,16 @@ sleep 2
 dump_ui 33d-share-made
 check "share text ready" "ENCRYPTED TEXT READY" "$OUT/33d-share-made.xml"
 if grep -qF "KEYRING-SHARE-1:" "$OUT/33d-share-made.xml"; then echo "share text prefixed: YES" >> "$OUT/checks.txt"; else echo "share text prefixed: NO" >> "$OUT/checks.txt"; fi
-check "share copy button" "COPY TEXT" "$OUT/33d-share-made.xml"
+if ! grep -qF "COPY TEXT" "$OUT/33d-share-made.xml"; then
+  scroll_down
+  sleep 1
+  dump_ui 33d2-share-made-b
+  SHARE_DUMP="$OUT/33d2-share-made-b.xml"
+else
+  SHARE_DUMP="$OUT/33d-share-made.xml"
+fi
+check "share copy button" "COPY TEXT" "$SHARE_DUMP"
+check "share text button" "SHARE TEXT" "$SHARE_DUMP"
 scroll_top
 sleep 1
 tap_text "← BACK" exact || true
