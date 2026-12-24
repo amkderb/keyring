@@ -138,7 +138,8 @@ data class VItem(
     val history: List<HistoryEntry> = emptyList(),
     val autoSaved: Boolean = false,
     val preview: String = "",
-    val deletedAt: Long = 0L
+    val deletedAt: Long = 0L,
+    val attachments: List<String> = emptyList()
 ) {
     fun value(key: String): String = fields.firstOrNull { it.key == key }?.value ?: ""
     fun username(): String = value("username").ifEmpty { value("email") }.ifEmpty { preview }
@@ -153,11 +154,13 @@ data class VItem(
         for (t in tags) ta.put(t)
         val ha = JSONArray()
         for (h in history) ha.put(h.toJson())
+        val aa = JSONArray()
+        for (a in attachments) aa.put(a)
         return JSONObject()
             .put("id", id).put("type", type.name).put("title", title).put("fields", fa)
             .put("tags", ta).put("favorite", favorite)
             .put("createdAt", createdAt).put("updatedAt", updatedAt).put("history", ha)
-            .put("auto", autoSaved).put("deletedAt", deletedAt)
+            .put("auto", autoSaved).put("deletedAt", deletedAt).put("attachments", aa)
     }
 
     // Small unencrypted-looking-but-encrypted index entry: enough for the vault list without opening item bodies.
@@ -193,16 +196,25 @@ data class VItem(
             val stored = ArrayList<VField>()
             for (i in 0 until fa.length()) stored.add(VField.fromJson(fa.getJSONObject(i)))
             val byKey = stored.associateBy { it.key }
+            val defKeys = defs.map { it.key }.toSet()
+            // Custom fields the user added are kept after the built-in fields of the type.
+            val extras = stored.filter { !defKeys.contains(it.key) }
             val merged = defs.map { d ->
                 val s = byKey[d.key]
                 if (s != null) VField(d.key, d.label, s.value, d.kind) else VField(d.key, d.label, "", d.kind)
-            }
+            } + extras
             val ta = o.optJSONArray("tags") ?: JSONArray()
             val tags = ArrayList<String>()
             for (i in 0 until ta.length()) tags.add(ta.optString(i))
             val ha = o.optJSONArray("history") ?: JSONArray()
             val hist = ArrayList<HistoryEntry>()
             for (i in 0 until ha.length()) hist.add(HistoryEntry.fromJson(ha.getJSONObject(i)))
+            val aa = o.optJSONArray("attachments") ?: JSONArray()
+            val atts = ArrayList<String>()
+            for (i in 0 until aa.length()) {
+                val n = aa.optString(i)
+                if (n.isNotBlank()) atts.add(n)
+            }
             return VItem(
                 id = o.optString("id").ifEmpty { UUID.randomUUID().toString() },
                 type = type,
@@ -214,7 +226,8 @@ data class VItem(
                 updatedAt = o.optLong("updatedAt", 0L),
                 history = hist,
                 autoSaved = o.optBoolean("auto", false),
-                deletedAt = o.optLong("deletedAt", 0L)
+                deletedAt = o.optLong("deletedAt", 0L),
+                attachments = atts
             )
         }
 

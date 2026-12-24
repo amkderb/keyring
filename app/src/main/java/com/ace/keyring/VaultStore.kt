@@ -47,6 +47,7 @@ class VaultStore(ctx: Context) {
     private val prefs: SharedPreferences = appCtx.getSharedPreferences("keyring_prefs", Context.MODE_PRIVATE)
     private val file = File(appCtx.filesDir, "vault.enc")
     val backupDir: File get() = File(appCtx.getExternalFilesDir(null) ?: appCtx.filesDir, "export")
+    val attachDir: File get() = File(appCtx.filesDir, "attachments")
 
     var hasVault by mutableStateOf(file.exists())
     var unlocked by mutableStateOf(false)
@@ -586,6 +587,8 @@ class VaultStore(ctx: Context) {
     }
 
     fun deleteForever(id: String) {
+        loadAllNow()
+        items.firstOrNull { it.id == id }?.attachments?.forEach { removeAttachmentFile(it) }
         loaded.remove(id)
         items = items.filter { it.id != id }
         lastMsg = "Deleted forever"
@@ -593,25 +596,92 @@ class VaultStore(ctx: Context) {
     }
 
     fun emptyTrash() {
+        loadAllNow()
         val gone = items.filter { it.deletedAt > 0L }
-        for (it in gone) loaded.remove(it.id)
+        for (it in gone) {
+            it.attachments.forEach { n -> removeAttachmentFile(n) }
+            loaded.remove(it.id)
+        }
         items = items.filter { it.deletedAt == 0L }
         lastMsg = "Trash emptied"
         save()
     }
 
+    // ---------- encrypted photo attachments ----------
+    // Photos live as their own AES-256-GCM files next to the vault, encrypted with the vault key,
+    // so they are unreadable while the vault is locked and never leave the phone.
+    private fun addAttachment(itemId: String, bytes: ByteArray): String? {
+        val key = vaultKey ?: return null
+        return try {
+            attachDir.mkdirs()
+            val name = itemId.take(8) + "_" + UUID.randomUUID().toString().take(8) + ".enc"
+            val blob = Crypto.encrypt(key, bytes)
+            File(attachDir, name).writeText(blob.toJson().toString())
+            name
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun readAttachment(name: String): ByteArray? {
+        val key = vaultKey ?: return null
+        return try {
+            val f = File(attachDir, name)
+            if (!f.exists()) return null
+            val o = JSONObject(f.readText())
+            Crypto.decrypt(key, Crypto.blobFrom(o))
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun removeAttachmentFile(name: String) {
+        try {
+            File(attachDir, name).delete()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun addPhotoToItem(id: String, bytes: ByteArray): Boolean {
+        loadAllNow()
+        val cur = items.firstOrNull { it.id == id } ?: return false
+        val name = addAttachment(id, bytes) ?: return false
+        updateItem(cur.copy(attachments = cur.attachments + name))
+        lastMsg = "Photo attached"
+        return true
+    }
+
+    fun removePhotoFromItem(id: String, name: String) {
+        loadAllNow()
+        val cur = items.firstOrNull { it.id == id } ?: return
+        removeAttachmentFile(name)
+        updateItem(cur.copy(attachments = cur.attachments - name))
+        lastMsg = "Photo removed"
+    }
+
     // Copy an item: same fields and tags, a " (copy)" title and its own id, no history.
+    // Attached photos are copied into their own encrypted files so deleting one copy spares the other.
     fun duplicateItem(id: String): String? {
         loadAllNow()
         val old = items.firstOrNull { it.id == id && it.deletedAt == 0L } ?: return null
         val now = System.currentTimeMillis()
+        val newId = UUID.randomUUID().toString()
+        val newAtts = ArrayList<String>()
+        for (n in old.attachments) {
+            val bytes = readAttachment(n)
+            if (bytes != null) {
+                val copied = addAttachment(newId, bytes)
+                if (copied != null) newAtts.add(copied)
+            }
+        }
         val copy = old.copy(
-            id = UUID.randomUUID().toString(),
+            id = newId,
             title = (old.displayTitle() + " (copy)").take(80),
             createdAt = now,
             updatedAt = now,
             history = emptyList(),
-            autoSaved = false
+            autoSaved = false,
+            attachments = newAtts
         )
         addItem(copy)
         lastMsg = "Duplicated ${old.displayTitle()}"
@@ -661,6 +731,33 @@ class VaultStore(ctx: Context) {
         if (withPw.isEmpty()) score = 100
         score = score.coerceIn(0, 100)
         return HealthInfo(score, weak, reused, old, withPw.size)
+    }
+
+    // ---------- expiry watch ----------
+    // Cards, IDs and passports whose saved expiry date has passed or is within the next 60 days.
+    fun expiringItems(): List<Pair<VItem, ExpiryInfo>> {
+        loadAllNow()
+        val out = ArrayList<Pair<VItem, ExpiryInfo>>()
+        for (it in items) {
+            if (it.deletedAt != 0L) continue
+            val raw = it.value("expiry")
+            if (raw.isBlank()) continue
+            val info = ExpiryUtil.parse(raw) ?: continue
+            if (info.expired || info.soon) out.add(it to info)
+        }
+        return out.sortedBy { it.second.daysLeft }
+    }
+
+    // One tap on a weak password: replace it with a fresh 20-character password, keep the old one in history.
+    fun replaceWithGeneratedPassword(id: String): String? {
+        loadAllNow()
+        val cur = items.firstOrNull { it.id == id && it.deletedAt == 0L } ?: return null
+        val pw = PassUtil.generatePassword(20, true, true, true, true, true)
+        val fs = cur.fields.map { f -> if (f.key == "password") f.copy(value = pw) else f }
+        updateItem(cur.copy(fields = fs))
+        copyText(pw, "New password copied")
+        lastMsg = "New password for ${cur.displayTitle()} generated and copied"
+        return pw
     }
 
     // ---------- clipboard ----------
@@ -918,7 +1015,7 @@ class VaultStore(ctx: Context) {
             val now = System.currentTimeMillis()
             val copy = item.copy(
                 id = UUID.randomUUID().toString(), createdAt = now, updatedAt = now,
-                history = emptyList(), deletedAt = 0L, autoSaved = false
+                history = emptyList(), deletedAt = 0L, autoSaved = false, attachments = emptyList()
             )
             addItem(copy)
             lastMsg = "Imported shared item: ${copy.displayTitle()}"
@@ -1069,11 +1166,15 @@ class VaultStore(ctx: Context) {
             val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
             val f = File(backupDir, "keyring-backup-$stamp.keyring")
             f.writeText(o.toString())
+            prefs.edit().putLong("last_backup_at", System.currentTimeMillis()).apply()
+            rev += 1
             f.absolutePath
         } catch (_: Throwable) {
             null
         }
     }
+
+    fun lastBackupAt(): Long = prefs.getLong("last_backup_at", 0L)
 
     fun importBackup(raw: String, password: String): Int? {
         loadAllNow()
@@ -1090,7 +1191,9 @@ class VaultStore(ctx: Context) {
             var added = 0
             for (i in 0 until arr.length()) {
                 val it = VItem.fromJson(arr.getJSONObject(i))
-                val copy = if (cur.any { c -> c.id == it.id }) it.copy(id = UUID.randomUUID().toString()) else it
+                // Photos are not inside a backup file, so drop any attachment names from another vault.
+                val copy = if (cur.any { c -> c.id == it.id }) it.copy(id = UUID.randomUUID().toString(), attachments = emptyList())
+                else it.copy(attachments = emptyList())
                 cur.add(copy)
                 loaded.add(copy.id)
                 added++

@@ -63,7 +63,7 @@ fun EditScreen(store: VaultStore, type: ItemType, itemId: String?, draft: VItem?
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             KField(title, { title = it }, "Name", "Title field")
             Spacer(Modifier.height(10.dp))
-            for (f in fields) {
+            for (f in fields.filter { !it.key.startsWith("custom_") }) {
                 Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(f.label.uppercase(), color = C.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
                     if (f.kind == FieldKind.SECRET) {
@@ -94,6 +94,54 @@ fun EditScreen(store: VaultStore, type: ItemType, itemId: String?, draft: VItem?
                 }
                 Spacer(Modifier.height(8.dp))
             }
+            // 1.4: custom fields - add your own name/value pair to any item (an extra PIN, a recovery email, a note about the card...).
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("CUSTOM FIELDS", color = C.Gold, fontFamily = C.Serif, fontWeight = FontWeight.Bold, fontSize = 14.sp, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+                SmallBtn("+ ADD CUSTOM FIELD", C.Gold) {
+                    fields = fields + VField("custom_" + java.util.UUID.randomUUID().toString().take(8), "", "", FieldKind.TEXT)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            if (fields.none { it.key.startsWith("custom_") }) {
+                Text("No custom fields yet. Add one for anything the built-in fields don't cover.", color = C.Dim, fontSize = 11.sp)
+            }
+            for (f in fields.filter { it.key.startsWith("custom_") }) {
+                Spacer(Modifier.height(6.dp))
+                KField(
+                    value = f.label,
+                    onChange = { v -> fields = fields.map { if (it.key == f.key) it.copy(label = v) else it } },
+                    label = "Field name",
+                    desc = "Custom field name"
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text((if (f.label.isBlank()) "CUSTOM VALUE" else f.label.uppercase()), color = C.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+                    if (f.kind == FieldKind.SECRET) {
+                        SmallBtn(if (reveal.contains(f.key)) "HIDE" else "SHOW", C.Muted) {
+                            reveal = if (reveal.contains(f.key)) reveal - f.key else reveal + f.key
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    SmallBtn(if (f.kind == FieldKind.SECRET) "SECRET ON" else "SECRET OFF", C.Gold) {
+                        fields = fields.map { if (it.key == f.key) it.copy(kind = if (it.kind == FieldKind.SECRET) FieldKind.TEXT else FieldKind.SECRET) else it }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    SmallBtn("REMOVE", C.Danger) {
+                        fields = fields.filter { it.key != f.key }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                KField(
+                    value = f.value,
+                    onChange = { v -> setField(f.key, v) },
+                    label = "Value",
+                    desc = "Custom value field",
+                    secret = f.kind == FieldKind.SECRET && !reveal.contains(f.key)
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            Spacer(Modifier.height(4.dp))
             KField(tagsText, { tagsText = it }, "Tags (comma separated)", "Tags field")
             Spacer(Modifier.height(6.dp))
             SwitchRow("Favourite", "Pin to the top of your vault", fav) { fav = it }

@@ -462,7 +462,7 @@ check_any "more autofill status" "Autofill service:" $MORE_XMLS
 check_any "more open autofill" "OPEN AUTOFILL SETTINGS" $MORE_XMLS
 check_any "more autofill guide" "AUTOFILL GUIDE" $MORE_XMLS
 check_any "more ask pally" "ASK PALLY - REDACTED SHARE" $MORE_XMLS
-check_any "more about version" "KEYRING v1.3" $MORE_XMLS
+check_any "more about version" "KEYRING v1.4" $MORE_XMLS
 check_any "more block screenshots switch" "Block screenshots" $MORE_XMLS
 check_any "more shuffle pin pad switch" "Shuffle PIN pad" $MORE_XMLS
 check_any "more autolock 15s" "15 SEC" $MORE_XMLS
@@ -628,7 +628,7 @@ kb_off
 sleep 1
 scroll_down
 sleep 1
-tap_scroll "SAVE ITEM" 5 || true
+tap_scroll "SAVE ITEM" 8 || true
 sleep 2
 dump_ui 26-detail-edited
 check "edited username saved" "ace2" "$OUT/26-detail-edited.xml"
@@ -642,7 +642,7 @@ tap_text "← BACK" exact || true
 sleep 2
 scroll_down
 sleep 1
-tap_scroll "DELETE" 3 || true
+tap_scroll "DELETE" 6 || true
 sleep 1
 dump_ui 28-delete-confirm
 check "delete confirm" "MOVE TO TRASH" "$OUT/28-delete-confirm.xml"
@@ -754,12 +754,12 @@ type_in_field "2FA secret / key" "JBSWY3DPEHPK3PXP" 5
 sleep 1
 scroll_down
 sleep 1
-tap_scroll "SAVE ITEM" 5 || true
+tap_scroll "SAVE ITEM" 8 || true
 sleep 2
 # 1.3: SHARE ENCRYPTED on the detail screen makes a KEYRING-SHARE-1 text block
 scroll_down
 sleep 1
-tap_scroll "SHARE ENCRYPTED" 3 || true
+tap_scroll "SHARE ENCRYPTED" 6 || true
 sleep 1
 dump_ui 33c-share-open
 check "share encrypted opens" "CREATE ENCRYPTED TEXT" "$OUT/33c-share-open.xml"
@@ -809,7 +809,7 @@ tap_text "Demo App" exact || true
 sleep 2
 scroll_down
 sleep 1
-tap_scroll "DELETE" 3 || true
+tap_scroll "DELETE" 6 || true
 sleep 1
 dump_ui 35-trash-confirm
 check "delete moves to trash confirm" "MOVE TO TRASH" "$OUT/35-trash-confirm.xml"
@@ -846,7 +846,7 @@ tap_text "Demo App" exact || true
 sleep 2
 scroll_down
 sleep 1
-tap_scroll "DELETE" 3 || true
+tap_scroll "DELETE" 6 || true
 sleep 1
 tap_text "MOVE TO TRASH" exact || true
 sleep 2
@@ -882,6 +882,116 @@ if grep -qF "ENTER YOUR PIN" "$OUT/34b-screen-off.xml" 2>/dev/null; then
   dump_ui 34c-screen-off-unlocked
   check "unlocks again after screen off" "GitHub" "$OUT/34c-screen-off-unlocked.xml"
 fi
+
+# ---------- 8e. 1.4: strength sort, custom fields, expiry watch, weak fix, photo attachment, last backup ----------
+tap_text "VAULT" exact || true
+sleep 2
+tap_scroll "STRENGTH" 3 || true
+sleep 2
+dump_ui 36-strength
+check "sort strength chip" "STRENGTH" "$OUT/36-strength.xml"
+check "strength sort hint" "Weakest passwords first" "$OUT/36-strength.xml"
+check "strength sort keeps item" "GitHub" "$OUT/36-strength.xml"
+
+# 1.4: custom field on GitHub ("Locker" = "2211") and the photo attachment card on the item screen
+tap_text "GitHub" exact || true
+sleep 2
+for _p in 1 2 3 4 5 6; do
+  dump_ui 36b-detail-photo-$_p
+  if grep -qF "ADD PHOTO" "$OUT/36b-detail-photo-$_p.xml" 2>/dev/null; then break; fi
+  scroll_down
+  sleep 1
+done
+check_any "detail photo section" "PHOTO ATTACHMENT" $OUT/36b-detail-photo-*.xml
+check_any "detail add photo button" "ADD PHOTO" $OUT/36b-detail-photo-*.xml
+scroll_top
+sleep 1
+tap_text "EDIT" exact || true
+sleep 2
+for _c in 1 2 3 4 5 6 7 8; do
+  dump_ui 36c-edit-custom
+  if grep -qF "+ ADD CUSTOM FIELD" "$OUT/36c-edit-custom.xml" 2>/dev/null; then break; fi
+  scroll_down
+  sleep 1
+done
+check "custom field add button" "+ ADD CUSTOM FIELD" "$OUT/36c-edit-custom.xml"
+tap_text "+ ADD CUSTOM FIELD" exact || true
+sleep 2
+for _n in 1 2 3; do
+  dump_ui 36d-custom-added
+  if grep -qF "Custom field name" "$OUT/36d-custom-added.xml" 2>/dev/null; then break; fi
+  scroll_down
+  sleep 1
+done
+check "custom field name field" "Custom field name" "$OUT/36d-custom-added.xml"
+type_in_field "Custom field name" "Locker" 4
+type_in_field "Custom value field" "2211" 4
+scroll_down
+sleep 1
+tap_scroll "SAVE ITEM" 8 || true
+sleep 2
+for _f in 1 2 3 4 5 6; do
+  dump_ui 36e-detail-custom-$_f
+  if grep -qF "LOCKER" "$OUT/36e-detail-custom-$_f.xml" 2>/dev/null; then break; fi
+  scroll_down
+  sleep 1
+done
+check_any "custom field label in detail" "LOCKER" $OUT/36e-detail-custom-*.xml
+check_any "custom field value in detail" "2211" $OUT/36e-detail-custom-*.xml
+tap_text "← BACK" exact || true
+sleep 2
+
+# 1.4: a card with expiry 01/27 shows up under EXPIRING SOON on the Health tab
+tap_text "+ ADD ITEM" exact || true
+sleep 2
+tap_text "Card" exact || true
+sleep 2
+dump_ui 36f-new-card
+check "new card title" "NEW CARD" "$OUT/36f-new-card.xml"
+type_in_field "Title field" "TestCard" 4
+type_in_field "Expiry (MM/YY) field" "01/27" 5
+scroll_down
+sleep 1
+tap_scroll "SAVE ITEM" 8 || true
+sleep 2
+tap_text "HEALTH" exact || true
+sleep 3
+for _h in 1 2 3 4 5 6; do
+  dump_ui 36g-health-expiry
+  if grep -qF "EXPIRING SOON" "$OUT/36g-health-expiry.xml" 2>/dev/null; then break; fi
+  scroll_down
+  sleep 1
+done
+check "expiry section" "EXPIRING SOON" "$OUT/36g-health-expiry.xml"
+check "expiry item listed" "TestCard" "$OUT/36g-health-expiry.xml"
+check "expiry date shown" "01/27" "$OUT/36g-health-expiry.xml"
+check "expiry days shown" "expires in" "$OUT/36g-health-expiry.xml"
+
+# 1.4: NEW PASSWORD on the weak row swaps in a generated password and copies it
+for _w in 1 2 3 4 5 6 7 8; do
+  dump_ui 36h-health-weak
+  if grep -qF "NEW PASSWORD" "$OUT/36h-health-weak.xml" 2>/dev/null; then break; fi
+  scroll_down
+  sleep 1
+done
+check "weak new password button" "NEW PASSWORD" "$OUT/36h-health-weak.xml"
+tap_text "NEW PASSWORD" exact || true
+sleep 2
+dump_ui 36i-health-fixed
+check "weak fix copied banner" "generated and copied" "$OUT/36i-health-fixed.xml"
+
+# 1.4: the backup screen shows when the last encrypted backup was made
+tap_text "MORE" exact || true
+sleep 2
+scroll_top
+sleep 1
+tap_scroll "ENCRYPTED BACKUP" 5 || true
+sleep 2
+dump_ui 36j-backup-last
+check "backup last line" "Last backup:" "$OUT/36j-backup-last.xml"
+if grep -qF "Last backup: never" "$OUT/36j-backup-last.xml" 2>/dev/null; then echo "backup last time set: NO" >> "$OUT/checks.txt"; else echo "backup last time set: YES" >> "$OUT/checks.txt"; fi
+tap_text "← BACK" exact || true
+sleep 1
 
 # ---------- 9. on-device storage and autofill checks ----------
 adb shell run-as $PKG ls files 2>/dev/null | tr -d '\r' > "$OUT/vault_ls.txt" || true

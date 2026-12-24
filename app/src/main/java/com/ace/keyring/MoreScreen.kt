@@ -43,6 +43,12 @@ private fun autofillEnabled(ctx: Context): Boolean = try {
     false
 }
 
+private fun fmtBackupTime(at: Long): String = try {
+    java.text.SimpleDateFormat("d MMM yyyy, HH:mm", java.util.Locale.US).format(java.util.Date(at))
+} catch (_: Throwable) {
+    ""
+}
+
 private fun openAutofillSettings(ctx: Context) {
     try {
         ctx.startActivity(Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE, Uri.parse("package:${ctx.packageName}")))
@@ -299,6 +305,13 @@ fun BackupScreen(store: VaultStore, onBack: () -> Unit) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             KCard(accent = C.Mint.copy(alpha = 0.4f)) {
                 SectionTitle("EXPORT")
+                // 1.4: when the last encrypted backup was made, so you know if it is overdue.
+                val lastAt = store.lastBackupAt()
+                Text(
+                    "Last backup: " + (if (lastAt == 0L) "never" else fmtBackupTime(lastAt)),
+                    color = if (lastAt == 0L) C.Orange else C.Mint, fontSize = 11.sp, fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(4.dp))
                 Text("Write an encrypted copy of the whole vault to a file. It opens only with the backup password you type here, so keep that password safe - nobody can reset it.", color = C.Muted, fontSize = 11.sp)
                 Spacer(Modifier.height(8.dp))
                 KField(expPw, { expPw = it; expErr = "" }, "Backup password (min 4)", "Export password field", secret = true)

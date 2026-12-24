@@ -33,3 +33,15 @@ Gap pass on 1.2:
 - PIN pad shuffle: an optional SHUFFLE PIN PAD setting puts the digits in a fresh random order every time the pad opens (off by default).
 - Auto-lock gained a 15 SEC option.
 - Animations: tab switches cross-fade.
+
+
+## Version 1.4 (versionCode 5)
+
+Gap pass on 1.3:
+
+- Custom fields: any item can take your own name/value pairs with "+ ADD CUSTOM FIELD" in the editor (for an extra PIN, a recovery email, a note about the card). Each custom field can be flipped between SECRET (masked) and plain text, renamed or removed, and it shows on the item screen like the built-in fields.
+- Sort by strength: a STRENGTH sort chip on the vault lists the weakest passwords first (items with no password stay at the bottom).
+- Expiry watch: cards, IDs and passports with a saved expiry date (MM/YY, MM/YYYY, YYYY-MM-DD or DD/MM/YYYY) are checked. Anything expired or within 60 days shows under EXPIRING SOON on the Health tab with how many days are left, and the item screen shows an EXPIRY card too.
+- Weak password fix: every WEAK PASSWORDS row has a NEW PASSWORD button that swaps in a fresh 20-character password, keeps the old one in history, copies the new one (clears in 30s) and says so.
+- Encrypted photo attachment: PHOTO ATTACHMENT on an item lets you attach a photo of the card, ID or passport. The picture is scaled down, encrypted with the vault key and kept as its own file on the phone; it shows on the item screen and can be replaced or removed. Duplicating an item copies its photo, and deleting an item forever deletes its photo.
+- Last backup line: the backup screen says when the last encrypted backup was made (or "never"), so it is easy to see if a backup is overdue.

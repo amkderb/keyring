@@ -42,6 +42,7 @@ fun HealthScreen(store: VaultStore, onOpen: (String) -> Unit) {
     LaunchedEffect(Unit) { store.ensureAllLoadedAsync() }
     val loaded = store.allLoaded()
     val h = store.health()
+    val expiring = if (loaded) store.expiringItems() else emptyList()
     Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
         ScreenHeader("PASSWORD HEALTH")
         if (!loaded) {
@@ -86,6 +87,31 @@ fun HealthScreen(store: VaultStore, onOpen: (String) -> Unit) {
                 color = C.Dim, fontSize = 10.sp
             )
             Spacer(Modifier.height(14.dp))
+            // 1.4: expiry watch - cards, IDs and passports that have expired or run out within 60 days.
+            if (expiring.isNotEmpty()) {
+                SectionTitle("EXPIRING SOON", "${expiring.size}")
+                Text("Items with a saved expiry date that has passed or is within 60 days.", color = C.Muted, fontSize = 11.sp)
+                Spacer(Modifier.height(6.dp))
+                for ((item, info) in expiring) {
+                    KCard(accent = if (info.expired) C.Danger.copy(alpha = 0.5f) else C.Orange.copy(alpha = 0.5f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TypeBadge(item.type, 34)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(item.displayTitle(), color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text("${item.type.label} · ${info.raw}", color = C.Muted, fontSize = 11.sp)
+                            }
+                            Text(info.label(), color = if (info.expired) C.Danger else C.Orange, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(info.detail(), color = if (info.expired) C.Danger else C.Orange, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        PGhostButton("OPEN", modifier = Modifier.fillMaxWidth()) { onOpen(item.id) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                Spacer(Modifier.height(6.dp))
+            }
             if (h.totalPasswords == 0) {
                 KCard {
                     Text("No passwords saved yet", color = C.Text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -95,7 +121,29 @@ fun HealthScreen(store: VaultStore, onOpen: (String) -> Unit) {
             }
             if (h.weak.isNotEmpty()) {
                 SectionTitle("WEAK PASSWORDS", "${h.weak.size}")
-                for (it in h.weak) ItemRow(it, onClick = { onOpen(it.id) }, onFav = { store.toggleFav(it.id) })
+                Text("NEW PASSWORD swaps the weak one for a fresh 20-character password, keeps the old one in history and copies the new one (clears in 30s).", color = C.Muted, fontSize = 10.sp)
+                Spacer(Modifier.height(6.dp))
+                for (entry in h.weak) {
+                    KCard(accent = C.Danger.copy(alpha = 0.4f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TypeBadge(entry.type, 34)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(entry.displayTitle(), color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text("${entry.username().ifEmpty { entry.type.label }} · ${entry.type.label}", color = C.Muted, fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        StrengthMeter(PassUtil.strength(entry.password()))
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth()) {
+                            PGhostButton("OPEN", modifier = Modifier.weight(1f)) { onOpen(entry.id) }
+                            Spacer(Modifier.width(8.dp))
+                            PButton("NEW PASSWORD", modifier = Modifier.weight(1f)) { store.replaceWithGeneratedPassword(entry.id) }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 Spacer(Modifier.height(6.dp))
             }
             if (h.reused.isNotEmpty()) {

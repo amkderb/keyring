@@ -1,6 +1,10 @@
 package com.ace.keyring
 
 import android.content.Intent
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,12 +33,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -46,6 +55,8 @@ fun VaultHome(store: VaultStore, onOpen: (String) -> Unit, onAdd: () -> Unit, on
     var filter by remember { mutableStateOf("ALL") }
     var sort by remember { mutableStateOf("A-Z") }
     var tag by remember { mutableStateOf("") }
+    // 1.4: sorting by strength needs the item bodies loaded so it can score each password.
+    LaunchedEffect(sort) { if (sort == "STRENGTH") store.ensureAllLoadedAsync() }
     val q = query.trim().lowercase()
     val live = store.items.filter { it.deletedAt == 0L }
     val allTags = remember(rev) { live.flatMap { it.tags }.distinct().sorted().take(12) }
@@ -67,6 +78,10 @@ fun VaultHome(store: VaultStore, onOpen: (String) -> Unit, onAdd: () -> Unit, on
         "NEWEST" -> filtered.sortedByDescending { it.createdAt }
         "UPDATED" -> filtered.sortedByDescending { it.updatedAt }
         "TYPE" -> filtered.sortedWith(compareBy<VItem> { it.type.label }.thenBy { it.displayTitle().lowercase() })
+        "STRENGTH" -> filtered.sortedWith(compareBy<VItem> { item ->
+            val pw = item.password()
+            if (pw.isEmpty()) Double.MAX_VALUE else PassUtil.strength(pw).bits
+        }.thenBy { it.displayTitle().lowercase() })
         else -> filtered.sortedWith(compareByDescending<VItem> { it.favorite }.thenBy { it.displayTitle().lowercase() })
     }
 
@@ -95,6 +110,10 @@ fun VaultHome(store: VaultStore, onOpen: (String) -> Unit, onAdd: () -> Unit, on
                 PChip("NEWEST", sort == "NEWEST") { sort = "NEWEST" }
                 PChip("UPDATED", sort == "UPDATED") { sort = "UPDATED" }
                 PChip("BY TYPE", sort == "TYPE") { sort = "TYPE" }
+                PChip("STRENGTH", sort == "STRENGTH") { sort = "STRENGTH" }
+            }
+            if (sort == "STRENGTH") {
+                Text("Weakest passwords first", color = C.Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 2.dp))
             }
             if (allTags.isNotEmpty()) {
                 Spacer(Modifier.height(2.dp))
@@ -170,7 +189,7 @@ fun AddPickScreen(onBack: () -> Unit, onPick: (ItemType) -> Unit) {
 private fun FieldRow(f: VField, revealed: Boolean, onToggle: () -> Unit, onCopy: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(f.label.uppercase(), color = C.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+            Text(f.label.ifBlank { "Custom field" }.uppercase(), color = C.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
             if (f.kind == FieldKind.SECRET && f.value.isNotEmpty()) {
                 SmallBtn(if (revealed) "HIDE" else "SHOW", onClick = onToggle)
                 Spacer(Modifier.width(6.dp))
@@ -220,6 +239,36 @@ fun DetailScreen(store: VaultStore, id: String, onBack: () -> Unit, onEdit: () -
     var shareText by remember(id) { mutableStateOf("") }
     var shareErr by remember(id) { mutableStateOf("") }
     val ctx = LocalContext.current
+    // 1.4: encrypted photo attachment (photo of a card, ID or passport), stored as its own encrypted file.
+    var photoBytes by remember(id) { mutableStateOf<ByteArray?>(null) }
+    LaunchedEffect(id, item.attachments.size, rev) {
+        val name = item.attachments.firstOrNull()
+        photoBytes = if (name == null) null else withContext(Dispatchers.Default) { store.readAttachment(name) }
+    }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            try {
+                val bmp = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                if (bmp == null) {
+                    store.lastMsg = "Couldn't read that photo"
+                } else {
+                    val maxDim = 1024
+                    val scale = minOf(1f, maxDim.toFloat() / maxOf(bmp.width, bmp.height).toFloat())
+                    val small = if (scale < 1f) android.graphics.Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true) else bmp
+                    val out = ByteArrayOutputStream()
+                    small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
+                    val bytes = out.toByteArray()
+                    if (store.addPhotoToItem(item.id, bytes)) {
+                        photoBytes = bytes
+                    } else {
+                        store.lastMsg = "Couldn't attach that photo"
+                    }
+                }
+            } catch (_: Throwable) {
+                store.lastMsg = "Couldn't attach that photo"
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
         ScreenHeader(
@@ -250,6 +299,18 @@ fun DetailScreen(store: VaultStore, id: String, onBack: () -> Unit, onEdit: () -
                     )
                 }
             }
+            val exp = ExpiryUtil.parse(item.value("expiry"))
+            if (exp != null) {
+                Spacer(Modifier.height(10.dp))
+                KCard(accent = if (exp.expired) C.Danger else if (exp.soon) C.Orange else C.Border) {
+                    SectionTitle("EXPIRY", exp.label())
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(exp.raw, color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                        Spacer(Modifier.weight(1f))
+                        Text(exp.detail(), color = if (exp.expired) C.Danger else if (exp.soon) C.Orange else C.Mint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
             val pw = item.password()
             if (pw.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
@@ -263,6 +324,41 @@ fun DetailScreen(store: VaultStore, id: String, onBack: () -> Unit, onEdit: () -
                 PButton("EDIT", modifier = Modifier.weight(1f)) { onEdit() }
                 Spacer(Modifier.width(8.dp))
                 PGhostButton("HISTORY (${item.history.size})", modifier = Modifier.weight(1f)) { onHistory() }
+            }
+            Spacer(Modifier.height(10.dp))
+            KCard(accent = C.Cyan.copy(alpha = 0.45f)) {
+                SectionTitle("PHOTO ATTACHMENT", if (item.attachments.isEmpty()) "ENCRYPTED" else "${item.attachments.size} ENCRYPTED")
+                Text("Attach a photo of the card, ID or passport. The picture is encrypted with your vault key and stays on this phone.", color = C.Muted, fontSize = 11.sp)
+                val pb = photoBytes
+                if (pb != null) {
+                    val bmp = remember(pb) {
+                        try {
+                            BitmapFactory.decodeByteArray(pb, 0, pb.size)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                    if (bmp != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Attached photo",
+                            modifier = Modifier.fillMaxWidth().height(190.dp).clip(RoundedCornerShape(12.dp)),
+                            contentScale = ContentScale.Crop
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    PButton(if (item.attachments.isEmpty()) "ADD PHOTO" else "REPLACE PHOTO", modifier = Modifier.weight(1f)) { photoPicker.launch("image/*") }
+                    if (item.attachments.isNotEmpty()) {
+                        Spacer(Modifier.width(8.dp))
+                        PGhostButton("REMOVE PHOTO", modifier = Modifier.weight(1f), fg = C.Danger) {
+                            item.attachments.firstOrNull()?.let { store.removePhotoFromItem(item.id, it) }
+                            photoBytes = null
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(8.dp))
             PGhostButton("DUPLICATE", modifier = Modifier.fillMaxWidth(), fg = C.Muted) {
